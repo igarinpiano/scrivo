@@ -6,7 +6,7 @@ class Scrivo < Formula
   desc "Terminal-native, VSCode-like IDE built on an embedded Neovim"
   homepage "https://github.com/igarinpiano/scrivo"
   version "0.0.1"
-  license "MIT"
+  license "Apache-2.0"
 
   # Create a release tarball for the tag, run `shasum -a 256` on it, and paste below:
   url "https://github.com/igarinpiano/scrivo/archive/refs/tags/v0.0.1.tar.gz"
