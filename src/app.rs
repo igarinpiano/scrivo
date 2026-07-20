@@ -121,6 +121,8 @@ impl App {
         side_bar.register(Box::new(crate::views::insights::InsightsView::new(
             dirlens_available,
         )));
+        // Commit Graph (module K).
+        side_bar.register(Box::new(crate::views::graph::GraphView::new()));
 
         // Watch the workspace for FS changes → Msg::FsChanged (module C). Best-effort.
         let fs_watcher = spawn_watch(&workspace_root, tx.clone());
@@ -505,8 +507,23 @@ impl App {
             SideBarView::Scm => self.refresh_git_status(),
             SideBarView::Todo => self.todo_scan_cmd(),
             SideBarView::Insights => self.insights_cmd(),
+            SideBarView::Graph => self.graph_load_cmd(),
             _ => Cmd::None,
         }
+    }
+
+    /// Load the commit history + lanes → `Msg::Custom(GraphData)` (module K).
+    fn graph_load_cmd(&self) -> Cmd {
+        let root = self.workspace_root.clone();
+        Cmd::Spawn(Box::pin(async move {
+            let rows = tokio::task::spawn_blocking(move || {
+                let commits = crate::git::log::history(&root, 500);
+                crate::git::graph::assign_lanes(&commits)
+            })
+            .await
+            .ok()?;
+            Some(Msg::Custom(Box::new(crate::views::graph::GraphData(rows))))
+        }))
     }
 
     /// Scan for TODO/FIXME (dirlens or rg) → `Msg::Custom(TodoResults)` (module M).
@@ -642,6 +659,7 @@ impl App {
             ids::VIEW_TODO => return self.activate_view(SideBarView::Todo),
             ids::VIEW_BOOKMARKS => return self.activate_view(SideBarView::Bookmarks),
             ids::VIEW_INSIGHTS => return self.activate_view(SideBarView::Insights),
+            ids::GITLENS_OPEN_COMMIT_GRAPH => return self.activate_view(SideBarView::Graph),
             ids::FOCUS_SIDEBAR => {
                 self.layout_opts.side_bar_visible = true;
                 self.focus = Focus::SideBar(self.side_bar.active());
