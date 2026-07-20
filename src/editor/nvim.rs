@@ -62,6 +62,10 @@ pub enum NvimEvent {
         buf: i64,
         dirty: bool,
     },
+    /// A buffer was deleted/wiped (`BufDelete`) — remove its tab (module H).
+    BufClosed {
+        buf: i64,
+    },
     ModeChanged {
         mode: String,
     },
@@ -308,6 +312,9 @@ fn parse_scrivo_event(args: &[Value]) -> Option<NvimEvent> {
         "Modified" => Some(NvimEvent::Modified {
             buf: get("buf").and_then(Value::as_i64).unwrap_or(0),
             dirty: get("dirty").and_then(Value::as_bool).unwrap_or(false),
+        }),
+        "BufClosed" => Some(NvimEvent::BufClosed {
+            buf: get("buf").and_then(Value::as_i64).unwrap_or(0),
         }),
         "ModeChanged" => Some(NvimEvent::ModeChanged {
             mode: get("mode")

@@ -106,6 +106,13 @@ vim.api.nvim_create_autocmd({ "WinNew", "WinClosed" }, {
   end,
 })
 
+vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
+  group = group,
+  callback = function(a)
+    notify("BufClosed", { buf = a.buf })
+  end,
+})
+
 -- Bookmarks (§17.3): a sign scrivo places/unplaces in the gutter. The list + persistence
 -- live on the scrivo side (.scrivo/bookmarks.json); this is just the visual marker.
 pcall(function()

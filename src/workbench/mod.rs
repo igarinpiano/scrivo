@@ -7,6 +7,7 @@
 //! so it lands separately.
 
 pub mod activity_bar;
+pub mod editor_group;
 pub mod menu_bar;
 pub mod panel;
 pub mod side_bar;
