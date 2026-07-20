@@ -4,6 +4,9 @@
 //!
 //! Modules J/K (GitLens/graph) add `blame.rs`/`log.rs`/`graph.rs` alongside this.
 
+pub mod graph;
+pub mod log;
+
 use std::path::{Path, PathBuf};
 
 use git2::{Repository, Status, StatusOptions};
