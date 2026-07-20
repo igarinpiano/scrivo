@@ -6,6 +6,7 @@
 
 pub mod graph;
 pub mod log;
+pub mod pr;
 
 use std::path::{Path, PathBuf};
 
@@ -137,6 +138,71 @@ pub fn stage(root: &Path, path: &Path) -> anyhow::Result<()> {
     }
     index.write()?;
     Ok(())
+}
+
+/// A snapshot of refs for the GitLens panel (module J): branches, remotes, stashes (§16.1).
+#[derive(Debug, Clone, Default)]
+pub struct RefsSnapshot {
+    pub no_repo: bool,
+    pub current_branch: Option<String>,
+    pub branches: Vec<String>,
+    pub remotes: Vec<String>,
+    pub stashes: Vec<String>,
+}
+
+/// Collect branches / remotes / stashes for the repo containing `root` (§16.1).
+pub fn refs(root: &Path) -> RefsSnapshot {
+    let mut repo = match Repository::discover(root) {
+        Ok(r) => r,
+        Err(_) => {
+            return RefsSnapshot {
+                no_repo: true,
+                ..Default::default()
+            };
+        }
+    };
+
+    let current_branch = current_branch(&repo);
+
+    let mut branches = Vec::new();
+    if let Ok(iter) = repo.branches(Some(git2::BranchType::Local)) {
+        for (branch, _) in iter.flatten() {
+            if let Ok(Some(name)) = branch.name() {
+                branches.push(name.to_string());
+            }
+        }
+    }
+    branches.sort();
+
+    // `StringArray::iter` yields `Result<Option<&str>, _>`; keep the successfully-decoded names.
+    let remotes = repo
+        .remotes()
+        .map(|r| {
+            r.iter()
+                .filter_map(|s| s.ok().flatten().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    // `stash_foreach` needs &mut Repository.
+    let mut stashes = Vec::new();
+    let _ = repo.stash_foreach(|index, message, _oid| {
+        stashes.push(format!("stash@{{{index}}}: {message}"));
+        true
+    });
+
+    RefsSnapshot {
+        no_repo: false,
+        current_branch,
+        branches,
+        remotes,
+        stashes,
+    }
+}
+
+/// Commits that touched `file` (File History, §16.1). Path is relative to the repo workdir.
+pub fn file_history(root: &Path, file: &Path, limit: usize) -> Vec<crate::git::log::CommitInfo> {
+    crate::git::log::history_for_path(root, Some(file), limit)
 }
 
 /// Unstage a path (`git reset HEAD -- path`), reverting the index entry to HEAD.

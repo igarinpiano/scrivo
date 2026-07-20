@@ -121,8 +121,9 @@ impl App {
         side_bar.register(Box::new(crate::views::insights::InsightsView::new(
             dirlens_available,
         )));
-        // Commit Graph (module K).
+        // Commit Graph (module K) + GitLens panel (module J).
         side_bar.register(Box::new(crate::views::graph::GraphView::new()));
+        side_bar.register(Box::new(crate::views::gitlens::GitLensView::new()));
 
         // Watch the workspace for FS changes → Msg::FsChanged (module C). Best-effort.
         let fs_watcher = spawn_watch(&workspace_root, tx.clone());
@@ -508,8 +509,47 @@ impl App {
             SideBarView::Todo => self.todo_scan_cmd(),
             SideBarView::Insights => self.insights_cmd(),
             SideBarView::Graph => self.graph_load_cmd(),
+            SideBarView::GitLens => self.gitlens_load_cmd(),
             _ => Cmd::None,
         }
+    }
+
+    /// Load GitLens data (refs + file history of the current file + PRs via gh) →
+    /// `Msg::Custom(GitLensData)` (module J).
+    fn gitlens_load_cmd(&self) -> Cmd {
+        let root = self.workspace_root.clone();
+        // File history follows the currently open file, made relative to the repo root.
+        let file_rel = self.current_file.as_ref().map(|f| {
+            f.strip_prefix(&self.workspace_root)
+                .unwrap_or(f)
+                .to_path_buf()
+        });
+        Cmd::Spawn(Box::pin(async move {
+            let (refs, history, history_file) = {
+                let root = root.clone();
+                let file_rel = file_rel.clone();
+                tokio::task::spawn_blocking(move || {
+                    let refs = crate::git::refs(&root);
+                    let (history, hf) = match &file_rel {
+                        Some(f) => (
+                            crate::git::file_history(&root, f, 50),
+                            Some(f.to_string_lossy().into_owned()),
+                        ),
+                        None => (Vec::new(), None),
+                    };
+                    (refs, history, hf)
+                })
+                .await
+                .ok()?
+            };
+            let prs = crate::git::pr::list(&root).await;
+            Some(Msg::Custom(Box::new(crate::views::gitlens::GitLensData {
+                refs,
+                history,
+                history_file,
+                prs,
+            })))
+        }))
     }
 
     /// Load the commit history + lanes → `Msg::Custom(GraphData)` (module K).
@@ -660,6 +700,29 @@ impl App {
             ids::VIEW_BOOKMARKS => return self.activate_view(SideBarView::Bookmarks),
             ids::VIEW_INSIGHTS => return self.activate_view(SideBarView::Insights),
             ids::GITLENS_OPEN_COMMIT_GRAPH => return self.activate_view(SideBarView::Graph),
+            ids::GITLENS_FILE_HISTORY | ids::GITLENS_LINE_HISTORY => {
+                return self.activate_view(SideBarView::GitLens);
+            }
+            ids::GITLENS_TOGGLE_LINE_BLAME => {
+                if let Some(nvim) = &self.nvim {
+                    nvim.command("lua require('gitsigns').toggle_current_line_blame()");
+                }
+            }
+            ids::GITLENS_STAGE_HUNK => {
+                if let Some(nvim) = &self.nvim {
+                    nvim.command("lua require('gitsigns').stage_hunk()");
+                }
+            }
+            ids::GITLENS_RESET_HUNK => {
+                if let Some(nvim) = &self.nvim {
+                    nvim.command("lua require('gitsigns').reset_hunk()");
+                }
+            }
+            ids::GITLENS_PREVIEW_HUNK => {
+                if let Some(nvim) = &self.nvim {
+                    nvim.command("lua require('gitsigns').preview_hunk()");
+                }
+            }
             ids::FOCUS_SIDEBAR => {
                 self.layout_opts.side_bar_visible = true;
                 self.focus = Focus::SideBar(self.side_bar.active());
