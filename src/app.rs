@@ -19,6 +19,9 @@ use ratatui::widgets::{Block, Borders, Paragraph, Widget};
 use crate::commands::{CommandId, CommandRegistry, ids};
 use crate::component::{Cmd, Ctx, Msg, MsgSender, RenderCtx};
 use crate::config::Config;
+use crate::editor::input::to_nvim_keys;
+use crate::editor::nvim::{NvimEvent, NvimHandle};
+use crate::editor::render::render_editor;
 use crate::focus::{Focus, SideBarView};
 use crate::keymap::{Keymap, WhenCtx, default_keymap};
 use crate::layout::{WorkbenchLayoutOpts, WorkbenchRects, compute_workbench_rects};
@@ -50,6 +53,12 @@ pub struct App {
 
     // Integrated terminals shown under the Panel's TERMINAL tab (module A).
     terminals: TerminalManager,
+
+    // The embedded Neovim editor (module B). `None` until `attach_nvim` succeeds, or if nvim
+    // failed to start (the editor area then shows an error placeholder).
+    nvim: Option<NvimHandle>,
+    /// Last editor-area grid size pushed to nvim, so we only issue a resize when it changes.
+    editor_grid_size: (u16, u16),
 
     /// Focus to restore when the Side Bar is toggled back on / a view is re-focused.
     last_side_bar_focus: SideBarView,
@@ -86,11 +95,19 @@ impl App {
             status_bar: StatusBar::default(),
             panel: Panel::default(),
             terminals,
+            nvim: None,
+            editor_grid_size: (0, 0),
             last_side_bar_focus: SideBarView::Explorer,
             screen: Rect::new(0, 0, 0, 0),
             should_quit: false,
             needs_redraw: true,
         }
+    }
+
+    /// Hand the app its embedded editor once `NvimHandle::spawn` succeeds (called from `run`).
+    pub fn attach_nvim(&mut self, nvim: NvimHandle) {
+        self.nvim = Some(nvim);
+        self.needs_redraw = true;
     }
 
     pub fn should_quit(&self) -> bool {
@@ -147,8 +164,13 @@ impl App {
                 Cmd::None
             }
             Msg::Tick => Cmd::None,
-            Msg::OpenFile(_) => {
-                // Module B/H wire this to the editor; nothing hosts it yet.
+            Msg::OpenFile(path) => {
+                // Open the file in the editor and focus it (§8.6). Explorer/QuickOpen emit this.
+                if let Some(nvim) = &self.nvim {
+                    nvim.edit(path);
+                    self.focus = Focus::Editor(0);
+                    self.needs_redraw = true;
+                }
                 Cmd::None
             }
             Msg::FsChanged(ref _paths) => {
@@ -165,8 +187,43 @@ impl App {
                 self.needs_redraw = true;
                 Cmd::None
             }
+            Msg::Nvim(ev) => self.handle_nvim_event(ev),
             Msg::Custom(_) => Cmd::None,
         }
+    }
+
+    /// Apply an editor-side event (`docs/DESIGN.md` §8.6): repaint on redraw, and update the
+    /// status bar / tab state from the sync events.
+    fn handle_nvim_event(&mut self, ev: NvimEvent) -> Cmd {
+        match ev {
+            NvimEvent::Redraw | NvimEvent::Ready | NvimEvent::WinLayout => {}
+            NvimEvent::ModeChanged { mode } => {
+                self.status_bar.mode = mode_label(&mode).to_string();
+            }
+            NvimEvent::CursorMoved { line, col, .. } => {
+                self.status_bar.line = line;
+                self.status_bar.col = col;
+            }
+            NvimEvent::BufEnter { path, .. } => {
+                self.status_bar.language = path
+                    .as_deref()
+                    .and_then(language_from_path)
+                    .unwrap_or("Plain Text")
+                    .to_string();
+            }
+            NvimEvent::Modified { .. } | NvimEvent::DirChanged { .. } => {}
+        }
+        self.needs_redraw = true;
+        Cmd::None
+    }
+
+    /// Forward a key to the embedded editor via `nvim_input` (`editor/input.rs`). Ordered
+    /// through nvim's FIFO request pump so fast typing can't scramble (see `NvimReq`).
+    fn forward_key_to_nvim(&self, key: &KeyEvent) -> Cmd {
+        if let (Some(nvim), Some(keys)) = (self.nvim.as_ref(), to_nvim_keys(key)) {
+            nvim.input(&keys);
+        }
+        Cmd::None
     }
 
     fn forward_to_active_view(&mut self, msg: &Msg) -> Cmd {
@@ -224,7 +281,7 @@ impl App {
                 }
                 Cmd::None
             }
-            // Editor forwarding (nvim_input) lands with module B.
+            Focus::Editor(_) => self.forward_key_to_nvim(&key),
             _ => Cmd::None,
         }
     }
@@ -375,6 +432,11 @@ impl App {
             ids::FOCUS_GROUP_1 | ids::FOCUS_GROUP_2 | ids::FOCUS_GROUP_3 => {
                 self.focus = Focus::Editor(0);
             }
+            ids::SAVE | ids::SAVE_ALL => {
+                if let Some(nvim) = &self.nvim {
+                    nvim.write_all();
+                }
+            }
             // Everything else: no handler yet; its owning module (Phase 1/2) adds an arm.
             _ => {}
         }
@@ -395,8 +457,23 @@ impl App {
             self.terminals.resize_active(inner.width, inner.height);
         }
 
+        // Keep the embedded editor's UI grid sized to the editor area (§8.4 — scrivo owns the
+        // pane dimensions). Resize is an async RPC; fire it detached only when the size changes.
+        self.sync_editor_size(editor_inner(rects.editor_area));
+
         let buf = frame.buffer_mut();
         self.render_workbench(rects, buf);
+    }
+
+    fn sync_editor_size(&mut self, inner: Rect) {
+        let size = (inner.width, inner.height);
+        if size == self.editor_grid_size || inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        if let Some(nvim) = &self.nvim {
+            self.editor_grid_size = size;
+            nvim.resize(inner.width, inner.height);
+        }
     }
 
     fn render_workbench(&self, rects: WorkbenchRects, buf: &mut Buffer) {
@@ -417,7 +494,7 @@ impl App {
             self.side_bar.render(side_rect, buf, &rc);
         }
 
-        self.render_editor_placeholder(rects.editor_area, buf);
+        self.render_editor_area(rects.editor_area, buf);
 
         if let Some(panel_rect) = rects.panel {
             let panel_focused = self.focus.is_panel();
@@ -438,8 +515,10 @@ impl App {
         }
     }
 
-    /// Editor area placeholder until modules B/H host real nvim windows + tabs.
-    fn render_editor_placeholder(&self, area: Rect, buf: &mut Buffer) {
+    /// Draw the editor area: the framed EDITOR block with the live nvim grid inside, falling
+    /// back to a status placeholder while nvim starts up or if it failed to launch. Module H
+    /// replaces the single-window body with a tab bar + split tree.
+    fn render_editor_area(&self, area: Rect, buf: &mut Buffer) {
         let theme = &self.theme;
         let editor = Block::default()
             .title("EDITOR")
@@ -447,20 +526,79 @@ impl App {
             .border_style(theme.border_style(self.focus.is_editor()));
         let inner = editor.inner(area);
         editor.render(area, buf);
-        let welcome = Paragraph::new(vec![
-            Line::from(""),
-            Line::from("scrivo"),
-            Line::from(""),
-            Line::from("Ctrl+Shift+P — Command Palette"),
-            Line::from("Ctrl+P — Go to File"),
-            Line::from("Ctrl+Q — Quit"),
-        ])
-        .alignment(Alignment::Center)
-        .style(Style::default().fg(theme.dim_fg));
-        welcome.render(inner, buf);
+
+        let drawn = self
+            .nvim
+            .as_ref()
+            .is_some_and(|nvim| render_editor(nvim, inner, buf, theme));
+        if drawn {
+            return;
+        }
+
+        let lines = if self.nvim.is_some() {
+            vec![Line::from(""), Line::from("Starting Neovim…")]
+        } else {
+            vec![
+                Line::from(""),
+                Line::from("Neovim is not available."),
+                Line::from(""),
+                Line::from("Install `nvim` and restart scrivo to edit files."),
+                Line::from("The terminal, explorer, and other panels still work."),
+            ]
+        };
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .style(Style::default().fg(theme.dim_fg))
+            .render(inner, buf);
     }
 }
 
 fn contains(rect: Rect, x: u16, y: u16) -> bool {
     x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+}
+
+/// The area inside the EDITOR block's border.
+fn editor_inner(area: Rect) -> Rect {
+    Block::default().borders(Borders::ALL).inner(area)
+}
+
+/// Human-readable mode label from nvim's short mode string (`"n"`/`"i"`/`"v"` …).
+fn mode_label(mode: &str) -> &'static str {
+    match mode.chars().next() {
+        Some('n') => "NORMAL",
+        Some('i') => "INSERT",
+        Some('v') | Some('V') => "VISUAL",
+        Some('\u{16}') => "V-BLOCK", // Ctrl-V
+        Some('R') => "REPLACE",
+        Some('c') => "COMMAND",
+        Some('t') => "TERMINAL",
+        Some('s') | Some('S') => "SELECT",
+        _ => "NORMAL",
+    }
+}
+
+/// Best-effort language name from a file extension, for the status bar.
+fn language_from_path(path: &std::path::Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?;
+    Some(match ext {
+        "rs" => "Rust",
+        "lua" => "Lua",
+        "py" => "Python",
+        "js" | "mjs" | "cjs" => "JavaScript",
+        "ts" => "TypeScript",
+        "tsx" | "jsx" => "React",
+        "go" => "Go",
+        "c" | "h" => "C",
+        "cpp" | "cc" | "hpp" => "C++",
+        "java" => "Java",
+        "rb" => "Ruby",
+        "md" => "Markdown",
+        "toml" => "TOML",
+        "json" => "JSON",
+        "yaml" | "yml" => "YAML",
+        "sh" | "bash" | "zsh" => "Shell",
+        "html" => "HTML",
+        "css" => "CSS",
+        _ => return None,
+    })
 }
