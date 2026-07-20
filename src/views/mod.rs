@@ -12,6 +12,7 @@
 use crate::component::Component;
 use crate::focus::SideBarView;
 
+pub mod explorer;
 pub mod placeholder;
 
 /// A panel that can be shown in the Side Bar.
