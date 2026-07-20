@@ -14,6 +14,7 @@ use crate::focus::SideBarView;
 
 pub mod bookmarks;
 pub mod explorer;
+pub mod gitlens;
 pub mod graph;
 pub mod insights;
 pub mod placeholder;
