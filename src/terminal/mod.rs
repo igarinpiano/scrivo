@@ -68,7 +68,17 @@ impl TerminalWidget {
     /// Send encoded key bytes to the shell (§7.3). A write to an already-exited child just
     /// errors and is logged; the terminal is removed from the manager on `Msg::PtyExited`.
     pub fn write_input(&mut self, bytes: &[u8]) {
+        // Typing jumps back to the live bottom, like a normal terminal.
+        self.parser.screen_mut().set_scrollback(0);
         self.session.write(bytes);
+    }
+
+    /// Scroll the vt100 scrollback view: positive `lines` scrolls up into history, negative
+    /// scrolls back down toward the live output.
+    pub fn scroll(&mut self, lines: isize) {
+        let current = self.parser.screen().scrollback() as isize;
+        let next = (current + lines).max(0) as usize;
+        self.parser.screen_mut().set_scrollback(next);
     }
 
     /// Match the vt100 grid + PTY to `cols`×`rows` (idempotent when unchanged).

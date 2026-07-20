@@ -17,7 +17,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph, Widget};
 
 use crate::commands::{CommandId, CommandRegistry, ids};
-use crate::component::{Cmd, Ctx, Msg, MsgSender, RenderCtx};
+use crate::component::{Cmd, Component, Ctx, Msg, MsgSender, RenderCtx};
 use crate::config::Config;
 use crate::editor::input::to_nvim_keys;
 use crate::editor::nvim::{NvimEvent, NvimHandle};
@@ -26,16 +26,24 @@ use crate::focus::{Focus, SideBarView};
 use crate::fs::watch::spawn_watch;
 use crate::keymap::{Keymap, WhenCtx, default_keymap};
 use crate::layout::{WorkbenchLayoutOpts, WorkbenchRects, compute_workbench_rects};
-use crate::palette::{Palette, PaletteAction, PaletteOutcome};
+use crate::palette::{Palette, PaletteAction, PaletteItem, PaletteOutcome};
 use crate::terminal::input::encode_key;
 use crate::terminal::manager::TerminalManager;
 use crate::theme::{Theme, ThemeMode};
+use crate::views::graph::GraphView;
 use crate::workbench::activity_bar::ActivityBar;
 use crate::workbench::editor_group::EditorGroup;
 use crate::workbench::menu_bar::{MenuBar, MenuKeyResult};
 use crate::workbench::panel::{Panel, PanelTab};
 use crate::workbench::side_bar::SideBar;
-use crate::workbench::status_bar::StatusBar;
+use crate::workbench::status_bar::{StatusBar, StatusClick};
+
+/// What the main editor area shows (module J: the GitLens status-bar button swaps in the graph).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MainView {
+    Editor,
+    CommitGraph,
+}
 
 pub struct App {
     pub workspace_root: PathBuf,
@@ -64,6 +72,11 @@ pub struct App {
     editor_grid_size: (u16, u16),
     /// Editor tab bar — one tab per open nvim buffer (module H).
     editor_group: EditorGroup,
+    /// Whether the main area shows the editor or the Commit Graph (module J status-bar button).
+    main_view: MainView,
+    /// Commit Graph instances App renders directly in the main area and the panel (module J).
+    main_graph: GraphView,
+    panel_graph: GraphView,
 
     /// FS watcher feeding `Msg::FsChanged` to the Explorer (module C). Kept alive here; dropping
     /// it stops watching.
@@ -149,6 +162,9 @@ impl App {
             nvim: None,
             editor_grid_size: (0, 0),
             editor_group: EditorGroup::new(),
+            main_view: MainView::Editor,
+            main_graph: GraphView::new(),
+            panel_graph: GraphView::new(),
             _fs_watcher: fs_watcher,
             palette: None,
             focus_before_overlay: Focus::Editor(0),
@@ -280,9 +296,15 @@ impl App {
                 Cmd::None
             }
             Msg::Nvim(ev) => self.handle_nvim_event(ev),
-            // Module-local async results (Todo/Insights, module M) ride Custom; deliver to the
-            // active view.
-            Msg::Custom(_) => self.forward_to_active_view(&msg),
+            // Module-local async results ride Custom; deliver to the active view, and also feed
+            // the App-owned graph instances (main area + panel) when it's graph data (module J).
+            Msg::Custom(ref any) => {
+                if let Some(data) = any.downcast_ref::<crate::views::graph::GraphData>() {
+                    self.main_graph.set_rows(data.0.clone());
+                    self.panel_graph.set_rows(data.0.clone());
+                }
+                self.forward_to_active_view(&msg)
+            }
         }
     }
 
@@ -382,15 +404,81 @@ impl App {
         match self.focus {
             Focus::SideBar(_) => self.forward_to_active_view(&Msg::Key(key)),
             Focus::Panel(_) => {
-                // Encode the key to raw bytes and write to the active shell (§7.3).
-                if let Some(bytes) = encode_key(&key) {
+                if self.panel.active() == PanelTab::GitLens {
+                    // The panel shows the Commit Graph — navigate it (module J).
+                    self.panel_graph.on_key(&key);
+                    self.needs_redraw = true;
+                } else if let Some(bytes) = encode_key(&key) {
+                    // Encode the key to raw bytes and write to the active shell (§7.3).
                     self.terminals.write_input(&bytes);
                     self.needs_redraw = true;
                 }
                 Cmd::None
             }
-            Focus::Editor(_) => self.forward_key_to_nvim(&key),
+            Focus::Editor(_) => {
+                if self.main_view == MainView::CommitGraph {
+                    // The main area shows the Commit Graph — navigate it (module J).
+                    self.main_graph.on_key(&key);
+                    self.needs_redraw = true;
+                    Cmd::None
+                } else {
+                    self.forward_key_to_nvim(&key)
+                }
+            }
             _ => Cmd::None,
+        }
+    }
+
+    /// Handle a status-bar button click (module J): branch picker or Commit Graph toggle.
+    fn handle_status_click(&mut self, click: StatusClick) -> Cmd {
+        match click {
+            StatusClick::Branch => self.open_branch_picker(),
+            StatusClick::CommitGraph => {
+                // Toggle the main area between the editor and the Commit Graph.
+                self.main_view = if self.main_view == MainView::CommitGraph {
+                    MainView::Editor
+                } else {
+                    MainView::CommitGraph
+                };
+                self.focus = Focus::Editor(0);
+                self.needs_redraw = true;
+                if self.main_view == MainView::CommitGraph {
+                    self.graph_load_cmd()
+                } else {
+                    Cmd::None
+                }
+            }
+        }
+    }
+
+    /// Open a branch/tag picker over the palette (VSCode-style branch button, module J).
+    fn open_branch_picker(&mut self) -> Cmd {
+        let items: Vec<PaletteItem> = crate::git::refs_for_picker(&self.workspace_root)
+            .into_iter()
+            .map(|(label, refname)| PaletteItem {
+                label,
+                action: PaletteAction::Checkout(refname),
+            })
+            .collect();
+        self.open_palette(Palette::picker("Checkout (branch / tag)", items));
+        Cmd::None
+    }
+
+    /// Check out a branch/tag, reload changed buffers in nvim, and refresh git status + graph.
+    fn checkout(&mut self, refname: &str) -> Cmd {
+        match crate::git::checkout(&self.workspace_root, refname) {
+            Ok(()) => {
+                if let Some(nvim) = &self.nvim {
+                    // Reload any buffers whose on-disk file changed under the checkout.
+                    nvim.command("checktime");
+                }
+                self.needs_redraw = true;
+                Cmd::batch([self.refresh_git_status(), self.graph_load_cmd()])
+            }
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), refname, "checkout failed");
+                Cmd::None
+            }
         }
     }
 
@@ -422,6 +510,7 @@ impl App {
                 match action {
                     PaletteAction::RunCommand(id) => self.update(Msg::RunCommand(id)),
                     PaletteAction::OpenFile(path) => self.update(Msg::OpenFile(path)),
+                    PaletteAction::Checkout(refname) => self.checkout(&refname),
                 }
             }
         }
@@ -436,9 +525,50 @@ impl App {
         }
     }
 
+    /// Mouse wheel routing (§7.4): scroll the terminal when over the panel's TERMINAL tab, or
+    /// forward the wheel to nvim when over the editor so the buffer scrolls.
+    fn handle_wheel(&mut self, mouse: &MouseEvent, rects: &WorkbenchRects, x: u16, y: u16) -> Cmd {
+        let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
+        let lines = 3isize;
+
+        if let Some(panel_rect) = rects.panel
+            && contains(panel_rect, x, y)
+            && self.panel.active() == PanelTab::Terminal
+        {
+            self.terminals
+                .scroll_active(if up { lines } else { -lines });
+            self.needs_redraw = true;
+            return Cmd::None;
+        }
+
+        if contains(rects.editor_area, x, y)
+            && let Some(nvim) = &self.nvim
+        {
+            // Forward as a wheel event so nvim scrolls the buffer (grid coords are approximate;
+            // nvim treats wheel position leniently).
+            let inner = editor_inner(rects.editor_area);
+            let (grid_row, grid_col) = (y.saturating_sub(inner.y), x.saturating_sub(inner.x));
+            let action = if up { "up" } else { "down" };
+            nvim.input_mouse("wheel", action, "", grid_row as i64, grid_col as i64);
+            self.needs_redraw = true;
+        }
+        Cmd::None
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) -> Cmd {
-        // Only act on primary-button presses for now (§7.4 click routing); wheel/drag land with
-        // the components that scroll/resize (modules B/A/H, boundary drag).
+        let rects = compute_workbench_rects(self.screen, &self.layout_opts);
+        let (x, y) = (mouse.column, mouse.row);
+
+        // Mouse wheel: scroll the terminal under the panel, or forward to nvim over the editor.
+        if matches!(
+            mouse.kind,
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) {
+            return self.handle_wheel(&mouse, &rects, x, y);
+        }
+
+        // Only act on primary-button presses otherwise (§7.4 click routing); drag lands with the
+        // components that resize (boundary drag).
         if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
             return Cmd::None;
         }
@@ -447,8 +577,6 @@ impl App {
             self.close_palette();
             return Cmd::None;
         }
-        let rects = compute_workbench_rects(self.screen, &self.layout_opts);
-        let (x, y) = (mouse.column, mouse.row);
 
         // Menu bar click toggles a dropdown.
         if let Some(menu_rect) = rects.menu_bar
@@ -468,19 +596,28 @@ impl App {
             return self.activate_view(view);
         }
 
+        // Status bar buttons: branch (picker) and Commit Graph (main-area graph), §4.2, module J.
+        if let Some(click) = self.status_bar.hit(rects.status_bar, x, y) {
+            return self.handle_status_click(click);
+        }
+
         // Panel tab click switches tabs; body click focuses the panel (and starts a shell if
         // the TERMINAL tab is empty — clicking the empty terminal gives you one).
         if let Some(panel_rect) = rects.panel
             && contains(panel_rect, x, y)
         {
-            if let Some(tab) = Panel::tab_at(panel_rect, x, y) {
+            let tab_clicked = Panel::tab_at(panel_rect, x, y);
+            if let Some(tab) = tab_clicked {
                 self.panel.set_active(tab);
             }
             self.focus = Focus::Panel(0);
-            if self.panel.active() == PanelTab::Terminal {
-                self.ensure_terminal_started();
-            }
             self.needs_redraw = true;
+            match self.panel.active() {
+                PanelTab::Terminal => self.ensure_terminal_started(),
+                // Load the graph when the GITLENS panel tab is (re)selected (module J).
+                PanelTab::GitLens if tab_clicked.is_some() => return self.graph_load_cmd(),
+                _ => {}
+            }
             return Cmd::None;
         }
 
@@ -857,11 +994,20 @@ impl App {
         if let Some(panel_rect) = rects.panel {
             let panel_focused = self.focus.is_panel();
             self.panel.render(panel_rect, buf, theme, panel_focused);
-            // Draw the active terminal inside the panel's content frame (TERMINAL tab only).
-            if self.panel.active() == PanelTab::Terminal
-                && let Some(inner) = Panel::content_inner(panel_rect)
-            {
-                self.terminals.render(inner, buf, theme, panel_focused);
+            if let Some(inner) = Panel::content_inner(panel_rect) {
+                match self.panel.active() {
+                    // The active terminal draws inside the content frame (TERMINAL tab).
+                    PanelTab::Terminal => self.terminals.render(inner, buf, theme, panel_focused),
+                    // The Commit Graph draws in the panel (GITLENS tab, module J).
+                    PanelTab::GitLens => {
+                        let rc = RenderCtx {
+                            theme,
+                            focused: panel_focused,
+                        };
+                        self.panel_graph.view(inner, buf, &rc);
+                    }
+                    PanelTab::Output | PanelTab::Problems => {}
+                }
             }
         }
 
@@ -887,6 +1033,16 @@ impl App {
             .border_style(theme.border_style(self.focus.is_editor()));
         let inner = editor.inner(area);
         editor.render(area, buf);
+
+        // GitLens button (status bar) swaps the main area for the Commit Graph (module J).
+        if self.main_view == MainView::CommitGraph {
+            let rc = RenderCtx {
+                theme,
+                focused: self.focus.is_editor(),
+            };
+            self.main_graph.view(inner, buf, &rc);
+            return;
+        }
 
         // Tab bar on the top inner row (module H), grid below.
         let grid_area = if !self.editor_group.is_empty() && inner.height > 1 {

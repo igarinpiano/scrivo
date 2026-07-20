@@ -99,6 +99,13 @@ impl TerminalManager {
         }
     }
 
+    /// Scroll the active terminal's scrollback (mouse wheel over the panel).
+    pub fn scroll_active(&mut self, lines: isize) {
+        if let Some(term) = self.active_mut() {
+            term.scroll(lines);
+        }
+    }
+
     /// Draw the active terminal into `area`. When more than one terminal exists, the top row is
     /// a compact tab strip; otherwise the whole `area` is the terminal.
     pub fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme, focused: bool) {

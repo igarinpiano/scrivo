@@ -52,31 +52,33 @@ impl ActivityBar {
     /// (Explorer/Search/SCM/Outline) are always present; GitLens and the grouped EXTENSIONS
     /// entry are gated.
     pub fn items(config: &Config) -> Vec<ActivityItem> {
+        // Two-letter labels drawn as uniform "buttons" — consistent 1-cell-wide glyphs with no
+        // font dependency, unlike the earlier mix of emoji (2-wide) and box glyphs (1-wide).
         let mut items = vec![
             ActivityItem {
-                icon: "🗀",
+                icon: "Ex",
                 view: SideBarView::Explorer,
                 label: "Explorer",
             },
             ActivityItem {
-                icon: "🔍",
+                icon: "Se",
                 view: SideBarView::Search,
                 label: "Search",
             },
             ActivityItem {
-                icon: "⑂",
+                icon: "SC",
                 view: SideBarView::Scm,
                 label: "Source Control",
             },
             ActivityItem {
-                icon: "≡",
+                icon: "Ol",
                 view: SideBarView::Outline,
                 label: "Outline",
             },
         ];
         if config.extensions.git_lens {
             items.push(ActivityItem {
-                icon: "⎇",
+                icon: "GL",
                 view: SideBarView::GitLens,
                 label: "GitLens",
             });
@@ -86,7 +88,7 @@ impl ActivityBar {
         // views themselves.
         if let Some(view) = extensions_landing(config) {
             items.push(ActivityItem {
-                icon: "⚙",
+                icon: "Xt",
                 view,
                 label: "Extensions",
             });
@@ -109,16 +111,22 @@ impl ActivityBar {
                 break;
             }
             let selected = item.view == self.active;
-            let style = if selected {
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD)
+            // VSCode-style: a left accent bar marks the active button; the label brightens.
+            let (bar, label_style) = if selected {
+                (
+                    Style::default().fg(theme.accent),
+                    Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+                )
             } else {
-                Style::default().fg(theme.dim_fg)
+                (
+                    Style::default().fg(theme.bg),
+                    Style::default().fg(theme.dim_fg),
+                )
             };
-            // Center the glyph in the (narrow) activity column.
-            let x = area.x + area.width / 2;
-            buf.set_string(x.saturating_sub(1), y, item.icon, style);
+            // Left indicator bar in column 0, the two-letter label after it.
+            buf.set_string(area.x, y, "▎", bar);
+            let x = area.x + 1 + area.width.saturating_sub(3) / 2;
+            buf.set_string(x, y, item.icon, label_style);
         }
     }
 }

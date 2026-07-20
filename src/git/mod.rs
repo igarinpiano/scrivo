@@ -205,6 +205,49 @@ pub fn file_history(root: &Path, file: &Path, limit: usize) -> Vec<crate::git::l
     crate::git::log::history_for_path(root, Some(file), limit)
 }
 
+/// Local branch + tag names for the status-bar branch picker (VSCode-style). Tags are suffixed
+/// with " (tag)" so the picker labels them, but the returned string is the checkout ref.
+pub fn refs_for_picker(root: &Path) -> Vec<(String, String)> {
+    let repo = match Repository::discover(root) {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    if let Ok(iter) = repo.branches(Some(git2::BranchType::Local)) {
+        for (branch, _) in iter.flatten() {
+            if let Ok(Some(name)) = branch.name() {
+                out.push((name.to_string(), name.to_string()));
+            }
+        }
+    }
+    if let Ok(tags) = repo.tag_names(None) {
+        // `iter()` yields `Result<Option<&str>>`; keep the successfully-decoded tag names.
+        for tag in tags.iter().flatten().flatten() {
+            out.push((format!("{tag}  (tag)"), tag.to_string()));
+        }
+    }
+    out
+}
+
+/// Check out a branch or tag by name (`git checkout <ref>`), a safe (non-forced) checkout that
+/// fails on conflicting local changes.
+pub fn checkout(root: &Path, refname: &str) -> anyhow::Result<()> {
+    let repo = Repository::discover(root)?;
+    let (object, reference) = repo.revparse_ext(refname)?;
+    repo.checkout_tree(&object, None)?;
+    match reference {
+        // A branch: point HEAD at it.
+        Some(r) => {
+            if let Ok(name) = r.name() {
+                repo.set_head(name)?;
+            }
+        }
+        // A tag/commit: detached HEAD.
+        None => repo.set_head_detached(object.id())?,
+    }
+    Ok(())
+}
+
 /// Unstage a path (`git reset HEAD -- path`), reverting the index entry to HEAD.
 pub fn unstage(root: &Path, path: &Path) -> anyhow::Result<()> {
     let repo = Repository::discover(root)?;

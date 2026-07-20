@@ -67,6 +67,33 @@ impl GraphView {
         self.selected = (self.selected as isize + delta).clamp(0, n - 1) as usize;
     }
 
+    /// Load graph rows (used when App drives a graph shown in the main area / panel directly,
+    /// not through the Side Bar). Mirrors the `Msg::Custom(GraphData)` path.
+    pub fn set_rows(&mut self, rows: Vec<GraphRow>) {
+        self.rows = rows;
+        self.loaded = true;
+        self.refilter();
+    }
+
+    /// Handle a key when App drives this graph directly (main area / panel).
+    pub fn on_key(&mut self, key: &crossterm::event::KeyEvent) {
+        use crossterm::event::KeyCode::*;
+        match key.code {
+            Down => self.move_cursor(1),
+            Up => self.move_cursor(-1),
+            Char(' ') => self.mark_selected(),
+            Backspace => {
+                self.filter.backspace();
+                self.refilter();
+            }
+            Char(c) => {
+                self.filter.insert_char(c);
+                self.refilter();
+            }
+            _ => {}
+        }
+    }
+
     fn mark_selected(&mut self) {
         if let Some(&idx) = self.filtered.get(self.selected) {
             let id = self.rows[idx].commit.short_id.clone();
@@ -87,28 +114,12 @@ impl Component for GraphView {
         match msg {
             Msg::Custom(any) => {
                 if let Some(data) = any.downcast_ref::<GraphData>() {
-                    self.rows = data.0.clone();
-                    self.loaded = true;
-                    self.refilter();
+                    self.set_rows(data.0.clone());
                 }
                 Cmd::None
             }
             Msg::Key(key) if key.modifiers.is_empty() => {
-                use crossterm::event::KeyCode::*;
-                match key.code {
-                    Down => self.move_cursor(1),
-                    Up => self.move_cursor(-1),
-                    Char(' ') => self.mark_selected(),
-                    Backspace => {
-                        self.filter.backspace();
-                        self.refilter();
-                    }
-                    Char(c) => {
-                        self.filter.insert_char(c);
-                        self.refilter();
-                    }
-                    _ => {}
-                }
+                self.on_key(key);
                 Cmd::None
             }
             _ => Cmd::None,
