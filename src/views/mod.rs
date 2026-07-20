@@ -12,6 +12,7 @@
 use crate::component::Component;
 use crate::focus::SideBarView;
 
+pub mod bookmarks;
 pub mod explorer;
 pub mod placeholder;
 pub mod scm;

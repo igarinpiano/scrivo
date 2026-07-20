@@ -106,6 +106,20 @@ vim.api.nvim_create_autocmd({ "WinNew", "WinClosed" }, {
   end,
 })
 
+-- Bookmarks (§17.3): a sign scrivo places/unplaces in the gutter. The list + persistence
+-- live on the scrivo side (.scrivo/bookmarks.json); this is just the visual marker.
+pcall(function()
+  vim.fn.sign_define("ScrivoBookmark", { text = "🔖", texthl = "Todo" })
+end)
+
+-- Error Lens toggle helper (§17.1): flip diagnostic virtual_text on/off. Called from scrivo
+-- via nvim_command as `lua ScrivoToggleErrorLens()`.
+_G.ScrivoErrorLensOn = true
+function _G.ScrivoToggleErrorLens()
+  _G.ScrivoErrorLensOn = not _G.ScrivoErrorLensOn
+  vim.diagnostic.config({ virtual_text = _G.ScrivoErrorLensOn and { spacing = 2, prefix = "●" } or false })
+end
+
 -- gitsigns.nvim (§8.9, §16): loaded from the vendored pack when present. Wrapped
 -- in pcall so a missing/failed plugin degrades to "no gutter signs" rather than
 -- breaking the editor (§13).

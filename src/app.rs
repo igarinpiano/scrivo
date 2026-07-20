@@ -71,6 +71,12 @@ pub struct App {
     /// Focus to restore when an overlay (palette) closes.
     focus_before_overlay: Focus,
 
+    /// Line bookmarks store (module L), shared with the Bookmarks view.
+    bookmarks: crate::views::bookmarks::SharedBookmarks,
+    /// Current editor file/line, tracked from nvim events, for bookmark toggling + status bar.
+    current_file: Option<PathBuf>,
+    current_line: u32,
+
     /// Focus to restore when the Side Bar is toggled back on / a view is re-focused.
     last_side_bar_focus: SideBarView,
     /// Last known full-screen rect, kept so mouse hit-testing can recompute region rects
@@ -101,6 +107,12 @@ impl App {
         side_bar.register(Box::new(crate::views::scm::Scm::new()));
         side_bar.register(Box::new(crate::views::search::Search::new()));
 
+        // Bookmarks (module L): store shared between App (toggle/persist) and the view (list).
+        let bookmarks = crate::views::bookmarks::BookmarkStore::load(&workspace_root).into_shared();
+        side_bar.register(Box::new(crate::views::bookmarks::BookmarksView::new(
+            bookmarks.clone(),
+        )));
+
         // Watch the workspace for FS changes → Msg::FsChanged (module C). Best-effort.
         let fs_watcher = spawn_watch(&workspace_root, tx.clone());
 
@@ -124,6 +136,9 @@ impl App {
             _fs_watcher: fs_watcher,
             palette: None,
             focus_before_overlay: Focus::Editor(0),
+            bookmarks,
+            current_file: None,
+            current_line: 1,
             last_side_bar_focus: SideBarView::Explorer,
             screen: Rect::new(0, 0, 0, 0),
             should_quit: false,
@@ -263,6 +278,7 @@ impl App {
             NvimEvent::CursorMoved { line, col, .. } => {
                 self.status_bar.line = line;
                 self.status_bar.col = col;
+                self.current_line = line;
             }
             NvimEvent::BufEnter { path, .. } => {
                 self.status_bar.language = path
@@ -270,6 +286,10 @@ impl App {
                     .and_then(language_from_path)
                     .unwrap_or("Plain Text")
                     .to_string();
+                self.current_file = path.clone();
+                if let Some(file) = path {
+                    self.restore_bookmark_signs(&file);
+                }
             }
             NvimEvent::Modified { .. } | NvimEvent::DirChanged { .. } => {}
         }
@@ -490,6 +510,40 @@ impl App {
         }
     }
 
+    /// Re-place gutter signs for all bookmarks in `file` when it's (re)opened (module L).
+    fn restore_bookmark_signs(&self, file: &std::path::Path) {
+        let Some(nvim) = &self.nvim else { return };
+        let fname = file.to_string_lossy().replace(' ', "\\ ");
+        for line in self.bookmarks.borrow().lines_for(file) {
+            let id = bookmark_sign_id(file, line);
+            nvim.command(&format!(
+                "sign place {id} line={line} name=ScrivoBookmark file={fname}"
+            ));
+        }
+    }
+
+    /// Toggle a bookmark at the current editor file:line, persist it, and place/remove the nvim
+    /// gutter sign (module L, §17.3).
+    fn toggle_bookmark(&mut self) {
+        let Some(file) = self.current_file.clone() else {
+            return;
+        };
+        let line = self.current_line;
+        let added = self.bookmarks.borrow_mut().toggle(&file, line);
+        if let Some(nvim) = &self.nvim {
+            // Deterministic sign id per (path,line) so unplace can target the same one.
+            let id = bookmark_sign_id(&file, line);
+            let fname = file.to_string_lossy().replace(' ', "\\ ");
+            if added {
+                nvim.command(&format!(
+                    "sign place {id} line={line} name=ScrivoBookmark file={fname}"
+                ));
+            } else {
+                nvim.command(&format!("sign unplace {id} file={fname}"));
+            }
+        }
+    }
+
     fn run_command(&mut self, id: CommandId) -> Cmd {
         self.needs_redraw = true;
         match id {
@@ -554,6 +608,13 @@ impl App {
                     nvim.write_all();
                 }
             }
+            ids::TOGGLE_ERROR_LENS => {
+                // Flip the diagnostic virtual_text in nvim (§17.1).
+                if let Some(nvim) = &self.nvim {
+                    nvim.command("lua ScrivoToggleErrorLens()");
+                }
+            }
+            ids::BOOKMARK_TOGGLE => self.toggle_bookmark(),
             // Everything else: no handler yet; its owning module (Phase 1/2) adds an arm.
             _ => {}
         }
@@ -677,6 +738,17 @@ impl App {
 
 fn contains(rect: Rect, x: u16, y: u16) -> bool {
     x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+}
+
+/// A stable nvim sign id for a bookmark at `path:line`, so placement and removal target the same
+/// sign. Collisions across different (path,line) pairs are astronomically unlikely at TUI scale.
+fn bookmark_sign_id(path: &std::path::Path, line: u32) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    line.hash(&mut h);
+    // Keep it positive and within a comfortable range for nvim sign ids.
+    (h.finish() % 1_000_000_000) as u32 + 1
 }
 
 /// The area inside the EDITOR block's border.
