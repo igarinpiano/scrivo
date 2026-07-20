@@ -1,10 +1,10 @@
 //! `App`: the single Model (`docs/DESIGN.md` §3.1, §6.2). Owns the whole workbench, dispatches
 //! every `Msg`, and is the only place that draws a full frame.
 //!
-//! Per §6.2 no other work item calls into `App` (it calls into them). `App` is where Phase 1
-//! modules get wired: it owns the workbench chrome (module G) directly and routes input per
-//! §7.3 (overlay → menu → global keybinding → focused component). The editor/terminal panes
-//! (modules B/A/H) are still placeholder-drawn until those modules land.
+//! Per §6.2 no other work item calls into `App` (it calls into them). `App` is the integration
+//! hub: it owns the workbench chrome (module G), the embedded editor (B) + tab bar (H), the
+//! integrated terminals (A), the Side Bar views (C/E/F/J/K/L/M), and the palette overlay (D),
+//! and routes input per §7.3 (overlay → menu → global keybinding → focused component).
 
 use std::path::PathBuf;
 
