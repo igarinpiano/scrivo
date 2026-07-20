@@ -49,8 +49,8 @@ impl Panel {
         self.active = tab;
     }
 
-    /// The rect the active tab's content should draw into (below the tab strip), so module A
-    /// can place a terminal there. Returns `None` if the panel is too short for content.
+    /// The rect the active tab's content frame occupies (below the tab strip). Returns `None`
+    /// if the panel is too short for content.
     pub fn content_area(area: Rect) -> Option<Rect> {
         if area.height <= 1 {
             return None;
@@ -61,6 +61,17 @@ impl Panel {
             width: area.width,
             height: area.height - 1,
         })
+    }
+
+    /// The rect *inside* the content frame's border, where the terminal (module A) draws.
+    pub fn content_inner(area: Rect) -> Option<Rect> {
+        let content = Self::content_area(area)?;
+        let inner = Block::default().borders(Borders::ALL).inner(content);
+        if inner.width == 0 || inner.height == 0 {
+            None
+        } else {
+            Some(inner)
+        }
     }
 
     /// Hit-test a click on the tab strip (row `area.y`) to a tab.
