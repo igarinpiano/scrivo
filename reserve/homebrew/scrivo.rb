@@ -14,6 +14,13 @@ class Scrivo < Formula
 
   depends_on "rust" => :build
   depends_on "neovim"
+  # Optional: scrivo shells out to `dirlens` (a separate CLI, not linked into scrivo's own
+  # binary — see docs/DECISIONS.md 2026-07-20) for the Project Insights panel and as the
+  # preferred Todo Tree backend (DESIGN.md §17.2, §17.4). If/when `dirlens` gets its own
+  # Homebrew formula, declaring it here as `depends_on "dirlens"` would make `brew install
+  # scrivo` pull it in automatically, giving users the "installed together" convenience
+  # without any Cargo-level library coupling. Not added yet since a dirlens formula doesn't
+  # exist yet at the time this template was written.
 
   def install
     system "cargo", "install", *std_cargo_args
