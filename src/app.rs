@@ -1,81 +1,86 @@
 //! `App`: the single Model (`docs/DESIGN.md` §3.1, §6.2). Owns the whole workbench, dispatches
 //! every `Msg`, and is the only place that draws a full frame.
 //!
-//! Per §6.2 no other work item calls into `App` (it calls into them), so its exact shape isn't
-//! part of the frozen §6 contract — Phase 0 only needs it to satisfy the Phase 0 Definition of
-//! Done (`docs/DESIGN.md` §10): an empty workbench with every region outlined, and `Ctrl+Q`
-//! quitting cleanly. Phase 1/2 replace the placeholder drawing with real components and wire
-//! `Msg::RunCommand`/`Msg::Key` through to them.
+//! Per §6.2 no other work item calls into `App` (it calls into them). `App` is where Phase 1
+//! modules get wired: it owns the workbench chrome (module G) directly and routes input per
+//! §7.3 (overlay → menu → global keybinding → focused component). The editor/terminal panes
+//! (modules B/A/H) are still placeholder-drawn until those modules land.
 
 use std::path::PathBuf;
 
-use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
-use ratatui::layout::Alignment;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Style;
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Widget};
 
-use crate::commands::{Command, CommandId, CommandRegistry};
-use crate::component::{Cmd, Msg, MsgSender};
+use crate::commands::{CommandId, CommandRegistry, ids};
+use crate::component::{Cmd, Ctx, Msg, MsgSender, RenderCtx};
 use crate::config::Config;
-use crate::focus::Focus;
-use crate::keymap::{Keymap, WhenCtx};
-use crate::layout::{WorkbenchLayoutOpts, compute_workbench_rects};
+use crate::focus::{Focus, SideBarView};
+use crate::keymap::{Keymap, WhenCtx, default_keymap};
+use crate::layout::{WorkbenchLayoutOpts, WorkbenchRects, compute_workbench_rects};
 use crate::theme::{Theme, ThemeMode};
-
-/// VSCode-style command id (§14 naming convention).
-const CMD_QUIT: CommandId = "workbench.action.quit";
+use crate::workbench::activity_bar::ActivityBar;
+use crate::workbench::menu_bar::{MenuBar, MenuKeyResult};
+use crate::workbench::panel::Panel;
+use crate::workbench::side_bar::SideBar;
+use crate::workbench::status_bar::StatusBar;
 
 pub struct App {
     pub workspace_root: PathBuf,
-    #[allow(dead_code)] // read once §6.8's extension toggles / module I settings land
     pub config: Config,
     pub theme: Theme,
-    #[allow(dead_code)] // read once the command palette (module D) lists `.all()`
     pub commands: CommandRegistry,
     pub keymap: Keymap,
     pub focus: Focus,
     pub layout_opts: WorkbenchLayoutOpts,
-    #[allow(dead_code)] // becomes load-bearing once Phase 1 modules spawn Cmd::Spawn jobs
     pub tx: MsgSender,
+
+    // Workbench chrome (module G).
+    menu_bar: MenuBar,
+    activity_bar: ActivityBar,
+    side_bar: SideBar,
+    status_bar: StatusBar,
+    panel: Panel,
+
+    /// Focus to restore when the Side Bar is toggled back on / a view is re-focused.
+    last_side_bar_focus: SideBarView,
+    /// Last known full-screen rect, kept so mouse hit-testing can recompute region rects
+    /// outside of `view` (updated on `Resize` and on every `view`).
+    screen: Rect,
+
     should_quit: bool,
     needs_redraw: bool,
 }
 
 impl App {
-    pub fn new(config: Config, workspace_root: PathBuf, tx: MsgSender) -> Self {
-        let mut commands = CommandRegistry::new();
-        commands.register(Command {
-            id: CMD_QUIT,
-            title: "Quit".to_string(),
-            category: "Workbench".to_string(),
-        });
-
-        let mut keymap = Keymap::new();
-        keymap.bind(
-            KeyCode::Char('q'),
-            KeyModifiers::CONTROL,
-            WhenCtx::Global,
-            CMD_QUIT,
-        );
-
-        // Auto/Dark both resolve to the Dark+ palette for now; OSC 11 background detection
-        // (§4.5) lands with module I. Manual `mode = "light"` already works end to end.
-        let theme = match config.theme.mode {
-            ThemeMode::Light => Theme::light(),
-            ThemeMode::Dark | ThemeMode::Auto => Theme::dark(),
-        };
-
+    /// `theme_mode` is the already-resolved (never `Auto`) mode from `theme::detect_mode`,
+    /// computed in `main` before the alternate screen is entered (§4.5, §7.1).
+    pub fn new(
+        config: Config,
+        workspace_root: PathBuf,
+        theme_mode: ThemeMode,
+        tx: MsgSender,
+    ) -> Self {
         App {
             workspace_root,
             config,
-            theme,
-            commands,
-            keymap,
+            theme: Theme::from_mode(theme_mode),
+            commands: CommandRegistry::with_builtins(),
+            keymap: default_keymap(),
             focus: Focus::Editor(0),
             layout_opts: WorkbenchLayoutOpts::default(),
             tx,
+            menu_bar: MenuBar::new(),
+            activity_bar: ActivityBar::default(),
+            side_bar: SideBar::with_placeholders(),
+            status_bar: StatusBar::default(),
+            panel: Panel::default(),
+            last_side_bar_focus: SideBarView::Explorer,
+            screen: Rect::new(0, 0, 0, 0),
             should_quit: false,
             needs_redraw: true,
         }
@@ -93,14 +98,40 @@ impl App {
         self.needs_redraw = false;
     }
 
-    /// Top-level dispatch (§7.2's `App::update(Msg) -> Cmd`). Real input routing (§7.3 —
-    /// overlay > global keybinding > focused component) grows here as Phase 1 components land;
-    /// Phase 0 only implements enough of it to resolve `Ctrl+Q`.
+    /// Give a module (Phase 1) its real Side Bar view in place of the placeholder. Called from
+    /// Phase 2 wiring as each view module lands.
+    #[allow(dead_code)]
+    pub fn register_view(&mut self, view: Box<dyn crate::views::View>) {
+        self.side_bar.register(view);
+    }
+
+    /// Build the shared-services bundle handed to `Component::update` (§6.1).
+    fn ctx<'a>(
+        commands: &'a CommandRegistry,
+        keymap: &'a Keymap,
+        config: &'a Config,
+        tx: &'a MsgSender,
+        workspace_root: &'a std::path::Path,
+        focus: &'a mut Focus,
+    ) -> Ctx<'a> {
+        Ctx {
+            commands,
+            keymap,
+            config,
+            tx,
+            workspace_root,
+            focus,
+        }
+    }
+
+    /// Top-level dispatch (§7.2's `App::update(Msg) -> Cmd`), routing input per §7.3.
     pub fn update(&mut self, msg: Msg) -> Cmd {
         match msg {
             Msg::Key(key) => self.handle_key(key),
+            Msg::Mouse(mouse) => self.handle_mouse(mouse),
             Msg::RunCommand(id) => self.run_command(id),
             Msg::Resize(cols, rows) => {
+                self.screen = Rect::new(0, 0, cols, rows);
                 // §4.3 "最小/最大をクランプ": a Side Bar width / Panel height chosen against a
                 // larger terminal must not crush the editor area after a shrink.
                 self.layout_opts.clamp_side_bar_width(cols);
@@ -109,115 +140,271 @@ impl App {
                 Cmd::None
             }
             Msg::Tick => Cmd::None,
-            Msg::Mouse(_)
-            | Msg::FsChanged(_)
-            | Msg::OpenFile(_)
-            | Msg::PtyOutput { .. }
-            | Msg::PtyExited { .. }
-            | Msg::Custom(_) => {
-                // No component owns these yet; wired in as their modules land (Phase 1/2).
+            Msg::OpenFile(_) => {
+                // Module B/H wire this to the editor; nothing hosts it yet.
                 Cmd::None
             }
+            Msg::FsChanged(ref _paths) => {
+                // Explorer (module C) reacts once registered; forward to the active view.
+                self.forward_to_active_view(&msg)
+            }
+            Msg::PtyOutput { .. } | Msg::PtyExited { .. } => {
+                // Terminal (module A) consumes these once the panel hosts it.
+                Cmd::None
+            }
+            Msg::Custom(_) => Cmd::None,
         }
     }
 
-    fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Cmd {
+    fn forward_to_active_view(&mut self, msg: &Msg) -> Cmd {
+        let App {
+            commands,
+            keymap,
+            config,
+            tx,
+            workspace_root,
+            focus,
+            side_bar,
+            ..
+        } = self;
+        let mut ctx = Self::ctx(commands, keymap, config, tx, workspace_root, focus);
+        let cmd = side_bar.update_active(msg, &mut ctx);
+        self.needs_redraw = true;
+        cmd
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) -> Cmd {
         if key.kind == KeyEventKind::Release {
-            // Only reported by terminals with the Kitty keyboard protocol enabled, which
-            // Phase 0 doesn't opt into (§9's bindings should fire once per press, not per
-            // press+release).
+            // Only reported under the Kitty keyboard protocol, which scrivo doesn't opt into;
+            // §9 bindings fire once per press, not per press+release.
             return Cmd::None;
         }
-        let when = match self.focus {
-            Focus::Editor(_) => WhenCtx::Editor,
-            Focus::Panel(_) => WhenCtx::Terminal,
-            Focus::Overlay(_) => WhenCtx::Overlay,
-            Focus::ActivityBar | Focus::SideBar(_) | Focus::Menu => WhenCtx::List,
-        };
+
+        // §7.3 priority 1a: an open menu grabs navigation keys.
+        if self.menu_bar.is_open() {
+            match self.menu_bar.handle_key(key.code) {
+                MenuKeyResult::Consumed(Some(cmd)) => return self.update(Msg::RunCommand(cmd)),
+                MenuKeyResult::Consumed(None) => {
+                    self.needs_redraw = true;
+                    return Cmd::None;
+                }
+                MenuKeyResult::Ignored => {}
+            }
+        }
+
+        // §7.3 priority 2: global/overlay keybindings resolved against the focus context.
+        let when = self.when_ctx();
         if let Some(cmd_id) = self.keymap.resolve(&key, when) {
-            // Route back through `update` rather than calling `run_command` directly: any
-            // component (the future command palette, module D) triggers commands the same way,
-            // by producing `Msg::RunCommand`, so this is the one true path for both.
+            // Route back through `update`: any component triggers commands the same way (via
+            // Msg::RunCommand), so this is the one true path (§6.6).
             return self.update(Msg::RunCommand(cmd_id));
         }
-        // §7.3: unconsumed keys forward to the focused component (nvim_input / PTY write /
-        // list navigation). Nothing is wired up to receive them yet in Phase 0.
-        Cmd::None
-    }
 
-    fn run_command(&mut self, id: CommandId) -> Cmd {
-        match id {
-            CMD_QUIT => {
-                self.should_quit = true;
-                Cmd::Quit
-            }
+        // §7.3 priority 3: delegate to the focused component.
+        match self.focus {
+            Focus::SideBar(_) => self.forward_to_active_view(&Msg::Key(key)),
+            // Editor/Terminal forwarding (nvim_input / PTY write) lands with modules B/A.
             _ => Cmd::None,
         }
     }
 
-    /// Draw the whole frame. Every region is a bordered placeholder in Phase 0 (`docs/DESIGN.md`
-    /// §10's Definition of Done: "各領域が枠だけ描画される"); Phase 1's `workbench/*.rs` (module
-    /// G) and `views/*.rs` replace these blocks with real content.
-    pub fn view(&self, frame: &mut Frame) {
-        let rects = compute_workbench_rects(frame.area(), &self.layout_opts);
+    fn when_ctx(&self) -> WhenCtx {
+        match self.focus {
+            Focus::Editor(_) => WhenCtx::Editor,
+            Focus::Panel(_) => WhenCtx::Terminal,
+            Focus::Overlay(_) => WhenCtx::Overlay,
+            Focus::ActivityBar | Focus::SideBar(_) | Focus::Menu => WhenCtx::List,
+        }
+    }
+
+    fn handle_mouse(&mut self, mouse: MouseEvent) -> Cmd {
+        // Only act on primary-button presses for now (§7.4 click routing); wheel/drag land with
+        // the components that scroll/resize (modules B/A/H, boundary drag).
+        if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            return Cmd::None;
+        }
+        let rects = compute_workbench_rects(self.screen, &self.layout_opts);
+        let (x, y) = (mouse.column, mouse.row);
+
+        // Menu bar click toggles a dropdown.
+        if let Some(menu_rect) = rects.menu_bar
+            && contains(menu_rect, x, y)
+            && self.menu_bar.click_label(menu_rect, x)
+        {
+            self.needs_redraw = true;
+            return Cmd::None;
+        }
+
+        // Activity Bar click switches the Side Bar view.
+        if contains(rects.activity_bar, x, y)
+            && let Some(view) = self
+                .activity_bar
+                .item_at(&self.config, rects.activity_bar, y)
+        {
+            self.activate_view(view);
+            return Cmd::None;
+        }
+
+        // Panel tab click switches tabs; body click focuses the panel.
+        if let Some(panel_rect) = rects.panel
+            && contains(panel_rect, x, y)
+        {
+            if let Some(tab) = Panel::tab_at(panel_rect, x, y) {
+                self.panel.set_active(tab);
+            }
+            self.focus = Focus::Panel(0);
+            self.needs_redraw = true;
+            return Cmd::None;
+        }
+
+        // Side Bar / editor clicks move focus.
+        if let Some(side_rect) = rects.side_bar
+            && contains(side_rect, x, y)
+        {
+            self.focus = Focus::SideBar(self.side_bar.active());
+            self.needs_redraw = true;
+            return Cmd::None;
+        }
+        if contains(rects.editor_area, x, y) {
+            self.focus = Focus::Editor(0);
+            self.needs_redraw = true;
+            return Cmd::None;
+        }
+
+        Cmd::None
+    }
+
+    /// Switch the active Side Bar view: sync activity bar + side bar, reveal the Side Bar, and
+    /// focus it.
+    fn activate_view(&mut self, view: SideBarView) {
+        self.activity_bar.set_active(view);
+        self.side_bar.set_active(view);
+        self.last_side_bar_focus = view;
+        self.layout_opts.side_bar_visible = true;
+        self.focus = Focus::SideBar(view);
+        self.needs_redraw = true;
+    }
+
+    fn run_command(&mut self, id: CommandId) -> Cmd {
+        self.needs_redraw = true;
+        match id {
+            ids::QUIT => {
+                self.should_quit = true;
+                return Cmd::Quit;
+            }
+            ids::TOGGLE_LIGHT_DARK => {
+                // Flip palettes, ignoring auto-detection (§4.5: the command "自動検出を無視して固定").
+                let next = match self.theme.mode {
+                    ThemeMode::Light => ThemeMode::Dark,
+                    _ => ThemeMode::Light,
+                };
+                self.theme = Theme::from_mode(next);
+            }
+            ids::TOGGLE_SIDEBAR => {
+                self.layout_opts.side_bar_visible = !self.layout_opts.side_bar_visible;
+                if !self.layout_opts.side_bar_visible && matches!(self.focus, Focus::SideBar(_)) {
+                    self.focus = Focus::Editor(0);
+                }
+            }
+            ids::TOGGLE_PANEL => {
+                self.layout_opts.panel_visible = !self.layout_opts.panel_visible;
+                if !self.layout_opts.panel_visible && self.focus.is_panel() {
+                    self.focus = Focus::Editor(0);
+                }
+            }
+            ids::TOGGLE_TERMINAL => {
+                // Reveal + focus the panel's TERMINAL tab (module A hosts the shell here later).
+                self.layout_opts.panel_visible = true;
+                self.panel
+                    .set_active(crate::workbench::panel::PanelTab::Terminal);
+                self.focus = Focus::Panel(0);
+            }
+            ids::TOGGLE_MENU_BAR => {
+                self.layout_opts.menu_bar_visible = !self.layout_opts.menu_bar_visible;
+            }
+            ids::VIEW_EXPLORER => self.activate_view(SideBarView::Explorer),
+            ids::VIEW_SEARCH => self.activate_view(SideBarView::Search),
+            ids::VIEW_SCM => self.activate_view(SideBarView::Scm),
+            ids::VIEW_TODO => self.activate_view(SideBarView::Todo),
+            ids::VIEW_BOOKMARKS => self.activate_view(SideBarView::Bookmarks),
+            ids::VIEW_INSIGHTS => self.activate_view(SideBarView::Insights),
+            ids::FOCUS_SIDEBAR => {
+                self.layout_opts.side_bar_visible = true;
+                self.focus = Focus::SideBar(self.side_bar.active());
+            }
+            ids::FOCUS_GROUP_1 | ids::FOCUS_GROUP_2 | ids::FOCUS_GROUP_3 => {
+                self.focus = Focus::Editor(0);
+            }
+            // Everything else: no handler yet; its owning module (Phase 1/2) adds an arm.
+            _ => {}
+        }
+        Cmd::None
+    }
+
+    pub fn view(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        self.screen = area;
+        let rects = compute_workbench_rects(area, &self.layout_opts);
+        let buf = frame.buffer_mut();
+        self.render_workbench(rects, buf);
+    }
+
+    fn render_workbench(&self, rects: WorkbenchRects, buf: &mut Buffer) {
         let theme = &self.theme;
 
         if let Some(menu_rect) = rects.menu_bar {
-            let menu = Paragraph::new("File  Edit  Selection  View  Go  Run  Terminal  Help")
-                .style(Style::default().fg(theme.fg).bg(theme.bg));
-            frame.render_widget(menu, menu_rect);
+            self.menu_bar.render_bar(menu_rect, buf, theme);
         }
 
-        let activity_focused = matches!(self.focus, Focus::ActivityBar);
-        let activity_bar = Block::default()
-            .borders(Borders::ALL)
-            .border_style(theme.border_style(activity_focused));
-        frame.render_widget(activity_bar, rects.activity_bar);
+        self.activity_bar
+            .render(rects.activity_bar, buf, theme, &self.config);
 
-        if let Some(side_bar_rect) = rects.side_bar {
-            let side_bar_focused = matches!(self.focus, Focus::SideBar(_));
-            let title = match self.focus {
-                Focus::SideBar(view) => format!("{view:?}").to_uppercase(),
-                _ => "EXPLORER".to_string(),
+        if let Some(side_rect) = rects.side_bar {
+            let rc = RenderCtx {
+                theme,
+                focused: matches!(self.focus, Focus::SideBar(_)),
             };
-            let side_bar = Block::default()
-                .title(title)
-                .borders(Borders::ALL)
-                .border_style(theme.border_style(side_bar_focused));
-            frame.render_widget(side_bar, side_bar_rect);
+            self.side_bar.render(side_rect, buf, &rc);
         }
 
-        let editor_focused = self.focus.is_editor();
+        self.render_editor_placeholder(rects.editor_area, buf);
+
+        if let Some(panel_rect) = rects.panel {
+            self.panel
+                .render(panel_rect, buf, theme, self.focus.is_panel());
+        }
+
+        self.status_bar.render(rects.status_bar, buf, theme);
+
+        // The menu dropdown floats above everything else it overlaps.
+        if let Some(menu_rect) = rects.menu_bar {
+            self.menu_bar.render_dropdown(menu_rect, buf, theme);
+        }
+    }
+
+    /// Editor area placeholder until modules B/H host real nvim windows + tabs.
+    fn render_editor_placeholder(&self, area: Rect, buf: &mut Buffer) {
+        let theme = &self.theme;
         let editor = Block::default()
             .title("EDITOR")
             .borders(Borders::ALL)
-            .border_style(theme.border_style(editor_focused));
-        let editor_inner = editor.inner(rects.editor_area);
-        frame.render_widget(editor, rects.editor_area);
+            .border_style(theme.border_style(self.focus.is_editor()));
+        let inner = editor.inner(area);
+        editor.render(area, buf);
         let welcome = Paragraph::new(vec![
             Line::from(""),
-            Line::from("scrivo — Phase 0 scaffold"),
+            Line::from("scrivo"),
             Line::from(""),
-            Line::from("Ctrl+Q to quit"),
+            Line::from("Ctrl+Shift+P — Command Palette"),
+            Line::from("Ctrl+P — Go to File"),
+            Line::from("Ctrl+Q — Quit"),
         ])
         .alignment(Alignment::Center)
         .style(Style::default().fg(theme.dim_fg));
-        frame.render_widget(welcome, editor_inner);
-
-        if let Some(panel_rect) = rects.panel {
-            let panel_focused = self.focus.is_panel();
-            let panel = Block::default()
-                .title("TERMINAL")
-                .borders(Borders::ALL)
-                .border_style(theme.border_style(panel_focused));
-            frame.render_widget(panel, panel_rect);
-        }
-
-        let status = Paragraph::new(format!(" scrivo   {} ", self.workspace_root.display())).style(
-            Style::default()
-                .fg(theme.status_bar_fg)
-                .bg(theme.status_bar_bg),
-        );
-        frame.render_widget(status, rects.status_bar);
+        welcome.render(inner, buf);
     }
+}
+
+fn contains(rect: Rect, x: u16, y: u16) -> bool {
+    x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
 }
