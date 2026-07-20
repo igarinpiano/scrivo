@@ -1,0 +1,195 @@
+//! git2 wrapper (`docs/DESIGN.md` §2, §10 module E): the working-tree status snapshot the Source
+//! Control view and the status bar consume, plus stage/unstage. The synchronous git2 calls are
+//! wrapped by callers in `Cmd::Spawn` so they don't block the UI (§6.7).
+//!
+//! Modules J/K (GitLens/graph) add `blame.rs`/`log.rs`/`graph.rs` alongside this.
+
+use std::path::{Path, PathBuf};
+
+use git2::{Repository, Status, StatusOptions};
+
+/// One changed path in the working tree / index.
+#[derive(Debug, Clone)]
+pub struct StatusEntry {
+    /// Path relative to the repo workdir.
+    pub path: PathBuf,
+    /// Staged in the index (added/modified/deleted/renamed in INDEX_*).
+    pub staged: bool,
+    /// Changed in the working tree (WT_*), including untracked.
+    pub worktree: bool,
+    /// A single-letter code for display (`M`/`A`/`D`/`R`/`?`).
+    pub code: char,
+}
+
+/// A snapshot of the repo state for the SCM view + status bar (§6.1 `Msg::GitStatus`).
+#[derive(Debug, Clone, Default)]
+pub struct StatusSnapshot {
+    pub branch: Option<String>,
+    pub entries: Vec<StatusEntry>,
+    /// True when the workspace has no git repo (SCM view shows guidance).
+    pub no_repo: bool,
+}
+
+impl StatusSnapshot {
+    pub fn staged_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.staged).count()
+    }
+    pub fn changed_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.worktree).count()
+    }
+}
+
+/// Compute the working-tree status for the repo containing `root`. Returns a `no_repo` snapshot
+/// (not an error) when there's no git repo, so the SCM view can degrade gracefully.
+pub fn status(root: &Path) -> StatusSnapshot {
+    let repo = match Repository::discover(root) {
+        Ok(r) => r,
+        Err(_) => {
+            return StatusSnapshot {
+                no_repo: true,
+                ..Default::default()
+            };
+        }
+    };
+    let branch = current_branch(&repo);
+
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .renames_head_to_index(true);
+
+    let mut entries = Vec::new();
+    if let Ok(statuses) = repo.statuses(Some(&mut opts)) {
+        for st in statuses.iter() {
+            let s = st.status();
+            if s.is_ignored() {
+                continue;
+            }
+            let path = st.path().map(PathBuf::from).unwrap_or_default();
+            let staged = s.intersects(
+                Status::INDEX_NEW
+                    | Status::INDEX_MODIFIED
+                    | Status::INDEX_DELETED
+                    | Status::INDEX_RENAMED
+                    | Status::INDEX_TYPECHANGE,
+            );
+            let worktree = s.intersects(
+                Status::WT_NEW
+                    | Status::WT_MODIFIED
+                    | Status::WT_DELETED
+                    | Status::WT_RENAMED
+                    | Status::WT_TYPECHANGE,
+            );
+            entries.push(StatusEntry {
+                path,
+                staged,
+                worktree,
+                code: status_code(s),
+            });
+        }
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+
+    StatusSnapshot {
+        branch,
+        entries,
+        no_repo: false,
+    }
+}
+
+fn current_branch(repo: &Repository) -> Option<String> {
+    let head = repo.head().ok()?;
+    if head.is_branch() {
+        head.shorthand().ok().map(str::to_string)
+    } else {
+        // Detached HEAD: show the short commit id.
+        head.target().map(|oid| format!("({:.7})", oid.to_string()))
+    }
+}
+
+fn status_code(s: Status) -> char {
+    if s.intersects(Status::WT_NEW) && !s.intersects(Status::INDEX_NEW) {
+        '?'
+    } else if s.intersects(Status::INDEX_NEW) {
+        'A'
+    } else if s.intersects(Status::WT_DELETED | Status::INDEX_DELETED) {
+        'D'
+    } else if s.intersects(Status::WT_RENAMED | Status::INDEX_RENAMED) {
+        'R'
+    } else {
+        'M'
+    }
+}
+
+/// Stage a path (`git add`). `path` is relative to the repo workdir.
+pub fn stage(root: &Path, path: &Path) -> anyhow::Result<()> {
+    let repo = Repository::discover(root)?;
+    let mut index = repo.index()?;
+    let full = repo.workdir().unwrap_or(root).join(path);
+    if full.exists() {
+        index.add_path(path)?;
+    } else {
+        // Deleted file: remove it from the index.
+        index.remove_path(path)?;
+    }
+    index.write()?;
+    Ok(())
+}
+
+/// Unstage a path (`git reset HEAD -- path`), reverting the index entry to HEAD.
+pub fn unstage(root: &Path, path: &Path) -> anyhow::Result<()> {
+    let repo = Repository::discover(root)?;
+    match repo.head().ok().and_then(|h| h.peel_to_commit().ok()) {
+        Some(commit) => {
+            repo.reset_default(Some(commit.as_object()), [path])?;
+        }
+        None => {
+            // No commits yet: unstaging means removing from the index.
+            let mut index = repo.index()?;
+            index.remove_path(path)?;
+            index.write()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn status_and_stage_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("scrivo_git_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Repository::init(&dir).unwrap();
+
+        std::fs::write(dir.join("hello.txt"), "hi").unwrap();
+
+        // Untracked file shows as a worktree change with code '?'.
+        let snap = status(&dir);
+        assert!(!snap.no_repo);
+        let entry = snap
+            .entries
+            .iter()
+            .find(|e| e.path == Path::new("hello.txt"))
+            .expect("hello.txt should appear in status");
+        assert!(entry.worktree);
+        assert!(!entry.staged);
+        assert_eq!(entry.code, '?');
+
+        // After staging it becomes an index change.
+        stage(&dir, Path::new("hello.txt")).unwrap();
+        let snap = status(&dir);
+        let entry = snap
+            .entries
+            .iter()
+            .find(|e| e.path == Path::new("hello.txt"))
+            .expect("still present after stage");
+        assert!(entry.staged);
+        assert_eq!(snap.staged_count(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
