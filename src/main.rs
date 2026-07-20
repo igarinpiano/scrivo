@@ -8,6 +8,7 @@ mod config;
 mod editor;
 mod event;
 mod focus;
+mod fs;
 mod keymap;
 mod layout;
 mod terminal;

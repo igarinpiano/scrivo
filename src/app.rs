@@ -23,6 +23,7 @@ use crate::editor::input::to_nvim_keys;
 use crate::editor::nvim::{NvimEvent, NvimHandle};
 use crate::editor::render::render_editor;
 use crate::focus::{Focus, SideBarView};
+use crate::fs::watch::spawn_watch;
 use crate::keymap::{Keymap, WhenCtx, default_keymap};
 use crate::layout::{WorkbenchLayoutOpts, WorkbenchRects, compute_workbench_rects};
 use crate::terminal::input::encode_key;
@@ -60,6 +61,10 @@ pub struct App {
     /// Last editor-area grid size pushed to nvim, so we only issue a resize when it changes.
     editor_grid_size: (u16, u16),
 
+    /// FS watcher feeding `Msg::FsChanged` to the Explorer (module C). Kept alive here; dropping
+    /// it stops watching.
+    _fs_watcher: Option<notify::RecommendedWatcher>,
+
     /// Focus to restore when the Side Bar is toggled back on / a view is re-focused.
     last_side_bar_focus: SideBarView,
     /// Last known full-screen rect, kept so mouse hit-testing can recompute region rects
@@ -80,6 +85,17 @@ impl App {
         tx: MsgSender,
     ) -> Self {
         let terminals = TerminalManager::rooted_at(&workspace_root, tx.clone());
+
+        // Register the real Side Bar views over their placeholders (module C's Explorer now;
+        // the rest as their modules land).
+        let mut side_bar = SideBar::with_placeholders();
+        side_bar.register(Box::new(crate::views::explorer::Explorer::new(
+            &workspace_root,
+        )));
+
+        // Watch the workspace for FS changes → Msg::FsChanged (module C). Best-effort.
+        let fs_watcher = spawn_watch(&workspace_root, tx.clone());
+
         App {
             workspace_root,
             config,
@@ -91,12 +107,13 @@ impl App {
             tx,
             menu_bar: MenuBar::new(),
             activity_bar: ActivityBar::default(),
-            side_bar: SideBar::with_placeholders(),
+            side_bar,
             status_bar: StatusBar::default(),
             panel: Panel::default(),
             terminals,
             nvim: None,
             editor_grid_size: (0, 0),
+            _fs_watcher: fs_watcher,
             last_side_bar_focus: SideBarView::Explorer,
             screen: Rect::new(0, 0, 0, 0),
             should_quit: false,
