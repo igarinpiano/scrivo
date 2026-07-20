@@ -31,6 +31,7 @@ use crate::terminal::input::encode_key;
 use crate::terminal::manager::TerminalManager;
 use crate::theme::{Theme, ThemeMode};
 use crate::workbench::activity_bar::ActivityBar;
+use crate::workbench::editor_group::EditorGroup;
 use crate::workbench::menu_bar::{MenuBar, MenuKeyResult};
 use crate::workbench::panel::{Panel, PanelTab};
 use crate::workbench::side_bar::SideBar;
@@ -61,6 +62,8 @@ pub struct App {
     nvim: Option<NvimHandle>,
     /// Last editor-area grid size pushed to nvim, so we only issue a resize when it changes.
     editor_grid_size: (u16, u16),
+    /// Editor tab bar — one tab per open nvim buffer (module H).
+    editor_group: EditorGroup,
 
     /// FS watcher feeding `Msg::FsChanged` to the Explorer (module C). Kept alive here; dropping
     /// it stops watching.
@@ -145,6 +148,7 @@ impl App {
             terminals,
             nvim: None,
             editor_grid_size: (0, 0),
+            editor_group: EditorGroup::new(),
             _fs_watcher: fs_watcher,
             palette: None,
             focus_before_overlay: Focus::Editor(0),
@@ -295,18 +299,21 @@ impl App {
                 self.status_bar.col = col;
                 self.current_line = line;
             }
-            NvimEvent::BufEnter { path, .. } => {
+            NvimEvent::BufEnter { path, buf, .. } => {
                 self.status_bar.language = path
                     .as_deref()
                     .and_then(language_from_path)
                     .unwrap_or("Plain Text")
                     .to_string();
                 self.current_file = path.clone();
+                self.editor_group.on_buf_enter(buf, path.clone());
                 if let Some(file) = path {
                     self.restore_bookmark_signs(&file);
                 }
             }
-            NvimEvent::Modified { .. } | NvimEvent::DirChanged { .. } => {}
+            NvimEvent::Modified { buf, dirty } => self.editor_group.on_modified(buf, dirty),
+            NvimEvent::BufClosed { buf } => self.editor_group.on_buf_closed(buf),
+            NvimEvent::DirChanged { .. } => {}
         }
         self.needs_redraw = true;
         Cmd::None
@@ -487,6 +494,14 @@ impl App {
         }
         if contains(rects.editor_area, x, y) {
             self.focus = Focus::Editor(0);
+            // A click on the tab row switches buffers (module H).
+            let inner = editor_inner(rects.editor_area);
+            let tab_row = Rect { height: 1, ..inner };
+            if let Some(buf_id) = self.editor_group.tab_at(tab_row, x, y)
+                && let Some(nvim) = &self.nvim
+            {
+                nvim.command(&format!("buffer {buf_id}"));
+            }
             self.needs_redraw = true;
             return Cmd::None;
         }
@@ -735,6 +750,29 @@ impl App {
                     nvim.write_all();
                 }
             }
+            ids::NEXT_TAB => {
+                if let Some(nvim) = &self.nvim {
+                    nvim.command("bnext");
+                }
+            }
+            ids::PREV_TAB => {
+                if let Some(nvim) = &self.nvim {
+                    nvim.command("bprevious");
+                }
+            }
+            ids::CLOSE_TAB => {
+                // Close the current buffer (VSCode's Ctrl+W). `bp|bd#` deletes it without
+                // closing the window if others remain.
+                if let Some(nvim) = &self.nvim {
+                    nvim.command("bprevious | bdelete #");
+                }
+            }
+            ids::SPLIT_EDITOR | ids::SPLIT_EDITOR_DOWN => {
+                // Editor splits (§8.4) require scrivo-owned multi-window grid layout, which
+                // needs request/response nvim calls the current fire-and-forget RPC pump
+                // doesn't provide yet — deferred (see docs/DECISIONS.md). No-op for now so the
+                // binding doesn't produce a half-rendered split.
+            }
             ids::TOGGLE_ERROR_LENS => {
                 // Flip the diagnostic virtual_text in nvim (§17.1).
                 if let Some(nvim) = &self.nvim {
@@ -764,10 +802,25 @@ impl App {
 
         // Keep the embedded editor's UI grid sized to the editor area (§8.4 — scrivo owns the
         // pane dimensions). Resize is an async RPC; fire it detached only when the size changes.
-        self.sync_editor_size(editor_inner(rects.editor_area));
+        self.sync_editor_size(self.editor_grid_rect(rects.editor_area));
 
         let buf = frame.buffer_mut();
         self.render_workbench(rects, buf);
+    }
+
+    /// The rect the nvim grid occupies inside the editor block — below the tab bar when tabs are
+    /// present (module H).
+    fn editor_grid_rect(&self, editor_area: Rect) -> Rect {
+        let inner = editor_inner(editor_area);
+        if self.editor_group.is_empty() || inner.height <= 1 {
+            inner
+        } else {
+            Rect {
+                y: inner.y + 1,
+                height: inner.height - 1,
+                ..inner
+            }
+        }
     }
 
     fn sync_editor_size(&mut self, inner: Rect) {
@@ -825,25 +878,37 @@ impl App {
         }
     }
 
-    /// Draw the editor area: the framed EDITOR block with the live nvim grid inside, falling
-    /// back to a status placeholder while nvim starts up or if it failed to launch. Module H
-    /// replaces the single-window body with a tab bar + split tree.
+    /// Draw the editor area: the framed EDITOR block with the tab bar (module H) and the live
+    /// nvim grid inside, falling back to a status placeholder while nvim starts up or failed.
     fn render_editor_area(&self, area: Rect, buf: &mut Buffer) {
         let theme = &self.theme;
         let editor = Block::default()
-            .title("EDITOR")
             .borders(Borders::ALL)
             .border_style(theme.border_style(self.focus.is_editor()));
         let inner = editor.inner(area);
         editor.render(area, buf);
 
+        // Tab bar on the top inner row (module H), grid below.
+        let grid_area = if !self.editor_group.is_empty() && inner.height > 1 {
+            let tab_row = Rect { height: 1, ..inner };
+            self.editor_group.render(tab_row, buf, theme);
+            Rect {
+                y: inner.y + 1,
+                height: inner.height - 1,
+                ..inner
+            }
+        } else {
+            inner
+        };
+
         let drawn = self
             .nvim
             .as_ref()
-            .is_some_and(|nvim| render_editor(nvim, inner, buf, theme));
+            .is_some_and(|nvim| render_editor(nvim, grid_area, buf, theme));
         if drawn {
             return;
         }
+        let inner = grid_area;
 
         let lines = if self.nvim.is_some() {
             vec![Line::from(""), Line::from("Starting Neovim…")]
