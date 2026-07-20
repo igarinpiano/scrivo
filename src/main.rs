@@ -9,6 +9,7 @@ mod event;
 mod focus;
 mod keymap;
 mod layout;
+mod terminal;
 mod theme;
 mod views;
 // Presentation-only widgets (Tree/List/InputBox) with no consumer yet — modules C/D/F wire

@@ -22,10 +22,12 @@ use crate::config::Config;
 use crate::focus::{Focus, SideBarView};
 use crate::keymap::{Keymap, WhenCtx, default_keymap};
 use crate::layout::{WorkbenchLayoutOpts, WorkbenchRects, compute_workbench_rects};
+use crate::terminal::input::encode_key;
+use crate::terminal::manager::TerminalManager;
 use crate::theme::{Theme, ThemeMode};
 use crate::workbench::activity_bar::ActivityBar;
 use crate::workbench::menu_bar::{MenuBar, MenuKeyResult};
-use crate::workbench::panel::Panel;
+use crate::workbench::panel::{Panel, PanelTab};
 use crate::workbench::side_bar::SideBar;
 use crate::workbench::status_bar::StatusBar;
 
@@ -46,6 +48,9 @@ pub struct App {
     status_bar: StatusBar,
     panel: Panel,
 
+    // Integrated terminals shown under the Panel's TERMINAL tab (module A).
+    terminals: TerminalManager,
+
     /// Focus to restore when the Side Bar is toggled back on / a view is re-focused.
     last_side_bar_focus: SideBarView,
     /// Last known full-screen rect, kept so mouse hit-testing can recompute region rects
@@ -65,6 +70,7 @@ impl App {
         theme_mode: ThemeMode,
         tx: MsgSender,
     ) -> Self {
+        let terminals = TerminalManager::rooted_at(&workspace_root, tx.clone());
         App {
             workspace_root,
             config,
@@ -79,6 +85,7 @@ impl App {
             side_bar: SideBar::with_placeholders(),
             status_bar: StatusBar::default(),
             panel: Panel::default(),
+            terminals,
             last_side_bar_focus: SideBarView::Explorer,
             screen: Rect::new(0, 0, 0, 0),
             should_quit: false,
@@ -148,8 +155,14 @@ impl App {
                 // Explorer (module C) reacts once registered; forward to the active view.
                 self.forward_to_active_view(&msg)
             }
-            Msg::PtyOutput { .. } | Msg::PtyExited { .. } => {
-                // Terminal (module A) consumes these once the panel hosts it.
+            Msg::PtyOutput { id, ref bytes } => {
+                self.terminals.feed(id, bytes);
+                self.needs_redraw = true;
+                Cmd::None
+            }
+            Msg::PtyExited { id, .. } => {
+                self.terminals.handle_exit(id);
+                self.needs_redraw = true;
                 Cmd::None
             }
             Msg::Custom(_) => Cmd::None,
@@ -203,7 +216,15 @@ impl App {
         // §7.3 priority 3: delegate to the focused component.
         match self.focus {
             Focus::SideBar(_) => self.forward_to_active_view(&Msg::Key(key)),
-            // Editor/Terminal forwarding (nvim_input / PTY write) lands with modules B/A.
+            Focus::Panel(_) => {
+                // Encode the key to raw bytes and write to the active shell (§7.3).
+                if let Some(bytes) = encode_key(&key) {
+                    self.terminals.write_input(&bytes);
+                    self.needs_redraw = true;
+                }
+                Cmd::None
+            }
+            // Editor forwarding (nvim_input) lands with module B.
             _ => Cmd::None,
         }
     }
@@ -245,7 +266,8 @@ impl App {
             return Cmd::None;
         }
 
-        // Panel tab click switches tabs; body click focuses the panel.
+        // Panel tab click switches tabs; body click focuses the panel (and starts a shell if
+        // the TERMINAL tab is empty — clicking the empty terminal gives you one).
         if let Some(panel_rect) = rects.panel
             && contains(panel_rect, x, y)
         {
@@ -253,6 +275,9 @@ impl App {
                 self.panel.set_active(tab);
             }
             self.focus = Focus::Panel(0);
+            if self.panel.active() == PanelTab::Terminal {
+                self.ensure_terminal_started();
+            }
             self.needs_redraw = true;
             return Cmd::None;
         }
@@ -285,6 +310,21 @@ impl App {
         self.needs_redraw = true;
     }
 
+    /// Spawn the first terminal (sized to the current panel content area) if none exist yet.
+    /// Only called on an explicit reveal (`Ctrl+``), never from `view`, so a shell that exits
+    /// leaves the panel empty rather than immediately respawning.
+    fn ensure_terminal_started(&mut self) {
+        if !self.terminals.is_empty() {
+            return;
+        }
+        let rects = compute_workbench_rects(self.screen, &self.layout_opts);
+        if let Some(panel_rect) = rects.panel
+            && let Some(inner) = Panel::content_inner(panel_rect)
+        {
+            self.terminals.ensure_started(inner.width, inner.height);
+        }
+    }
+
     fn run_command(&mut self, id: CommandId) -> Cmd {
         self.needs_redraw = true;
         match id {
@@ -313,11 +353,11 @@ impl App {
                 }
             }
             ids::TOGGLE_TERMINAL => {
-                // Reveal + focus the panel's TERMINAL tab (module A hosts the shell here later).
+                // Reveal + focus the panel's TERMINAL tab, spawning a shell on first use.
                 self.layout_opts.panel_visible = true;
-                self.panel
-                    .set_active(crate::workbench::panel::PanelTab::Terminal);
+                self.panel.set_active(PanelTab::Terminal);
                 self.focus = Focus::Panel(0);
+                self.ensure_terminal_started();
             }
             ids::TOGGLE_MENU_BAR => {
                 self.layout_opts.menu_bar_visible = !self.layout_opts.menu_bar_visible;
@@ -345,6 +385,16 @@ impl App {
         let area = frame.area();
         self.screen = area;
         let rects = compute_workbench_rects(area, &self.layout_opts);
+
+        // Keep the active terminal's PTY/grid sized to its visible content area (§3.2 resize
+        // propagation) before drawing. Only resizes an existing terminal — never spawns one.
+        if let Some(panel_rect) = rects.panel
+            && self.panel.active() == PanelTab::Terminal
+            && let Some(inner) = Panel::content_inner(panel_rect)
+        {
+            self.terminals.resize_active(inner.width, inner.height);
+        }
+
         let buf = frame.buffer_mut();
         self.render_workbench(rects, buf);
     }
@@ -370,8 +420,14 @@ impl App {
         self.render_editor_placeholder(rects.editor_area, buf);
 
         if let Some(panel_rect) = rects.panel {
-            self.panel
-                .render(panel_rect, buf, theme, self.focus.is_panel());
+            let panel_focused = self.focus.is_panel();
+            self.panel.render(panel_rect, buf, theme, panel_focused);
+            // Draw the active terminal inside the panel's content frame (TERMINAL tab only).
+            if self.panel.active() == PanelTab::Terminal
+                && let Some(inner) = Panel::content_inner(panel_rect)
+            {
+                self.terminals.render(inner, buf, theme, panel_focused);
+            }
         }
 
         self.status_bar.render(rects.status_bar, buf, theme);
