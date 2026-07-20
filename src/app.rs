@@ -98,6 +98,7 @@ impl App {
         side_bar.register(Box::new(crate::views::explorer::Explorer::new(
             &workspace_root,
         )));
+        side_bar.register(Box::new(crate::views::scm::Scm::new()));
 
         // Watch the workspace for FS changes → Msg::FsChanged (module C). Best-effort.
         let fs_watcher = spawn_watch(&workspace_root, tx.clone());
@@ -133,6 +134,22 @@ impl App {
     pub fn attach_nvim(&mut self, nvim: NvimHandle) {
         self.nvim = Some(nvim);
         self.needs_redraw = true;
+    }
+
+    /// Side effects to run once at startup (called from `run`): the initial git status refresh.
+    pub fn startup_cmd(&self) -> Cmd {
+        self.refresh_git_status()
+    }
+
+    /// A `Cmd` that reads the repo status off-thread and returns `Msg::GitStatus` (§6.7).
+    fn refresh_git_status(&self) -> Cmd {
+        let root = self.workspace_root.clone();
+        Cmd::Spawn(Box::pin(async move {
+            let snap = tokio::task::spawn_blocking(move || crate::git::status(&root))
+                .await
+                .ok()?;
+            Some(Msg::GitStatus(snap))
+        }))
     }
 
     pub fn should_quit(&self) -> bool {
@@ -199,7 +216,13 @@ impl App {
                 Cmd::None
             }
             Msg::FsChanged(ref _paths) => {
-                // Explorer (module C) reacts once registered; forward to the active view.
+                // Explorer (module C) refreshes; also re-read git status (module E).
+                let view_cmd = self.forward_to_active_view(&msg);
+                Cmd::batch([view_cmd, self.refresh_git_status()])
+            }
+            Msg::GitStatus(ref snap) => {
+                // Status bar branch (§8.6) + forward to the SCM view.
+                self.status_bar.branch = snap.branch.clone();
                 self.forward_to_active_view(&msg)
             }
             Msg::PtyOutput { id, ref bytes } => {
@@ -388,8 +411,7 @@ impl App {
                 .activity_bar
                 .item_at(&self.config, rects.activity_bar, y)
         {
-            self.activate_view(view);
-            return Cmd::None;
+            return self.activate_view(view);
         }
 
         // Panel tab click switches tabs; body click focuses the panel (and starts a shell if
@@ -426,14 +448,19 @@ impl App {
     }
 
     /// Switch the active Side Bar view: sync activity bar + side bar, reveal the Side Bar, and
-    /// focus it.
-    fn activate_view(&mut self, view: SideBarView) {
+    /// focus it. Returns any side effect the newly-shown view needs to be current (e.g. an SCM
+    /// status refresh), so keyboard and mouse activation behave identically.
+    fn activate_view(&mut self, view: SideBarView) -> Cmd {
         self.activity_bar.set_active(view);
         self.side_bar.set_active(view);
         self.last_side_bar_focus = view;
         self.layout_opts.side_bar_visible = true;
         self.focus = Focus::SideBar(view);
         self.needs_redraw = true;
+        match view {
+            SideBarView::Scm => self.refresh_git_status(),
+            _ => Cmd::None,
+        }
     }
 
     /// Spawn the first terminal (sized to the current panel content area) if none exist yet.
@@ -497,12 +524,12 @@ impl App {
                 self.open_palette(palette);
             }
             ids::CLOSE_OVERLAY => self.close_palette(),
-            ids::VIEW_EXPLORER => self.activate_view(SideBarView::Explorer),
-            ids::VIEW_SEARCH => self.activate_view(SideBarView::Search),
-            ids::VIEW_SCM => self.activate_view(SideBarView::Scm),
-            ids::VIEW_TODO => self.activate_view(SideBarView::Todo),
-            ids::VIEW_BOOKMARKS => self.activate_view(SideBarView::Bookmarks),
-            ids::VIEW_INSIGHTS => self.activate_view(SideBarView::Insights),
+            ids::VIEW_EXPLORER => return self.activate_view(SideBarView::Explorer),
+            ids::VIEW_SEARCH => return self.activate_view(SideBarView::Search),
+            ids::VIEW_SCM => return self.activate_view(SideBarView::Scm),
+            ids::VIEW_TODO => return self.activate_view(SideBarView::Todo),
+            ids::VIEW_BOOKMARKS => return self.activate_view(SideBarView::Bookmarks),
+            ids::VIEW_INSIGHTS => return self.activate_view(SideBarView::Insights),
             ids::FOCUS_SIDEBAR => {
                 self.layout_opts.side_bar_visible = true;
                 self.focus = Focus::SideBar(self.side_bar.active());

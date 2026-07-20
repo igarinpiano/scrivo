@@ -9,6 +9,7 @@ mod editor;
 mod event;
 mod focus;
 mod fs;
+mod git;
 mod keymap;
 mod layout;
 mod palette;
@@ -209,6 +210,9 @@ async fn run(
         Ok(handle) => app.attach_nvim(handle),
         Err(e) => tracing::error!(error = %format!("{e:#}"), "could not start embedded nvim"),
     }
+
+    // Kick off startup side effects (initial git status, module E).
+    execute_cmd(app.startup_cmd(), &tx);
 
     // Crossterm's blocking read loop lives on its own OS thread (event.rs); it forwards into
     // the same channel every future async producer (PTY/nvim/FS/git — Phase 1+) will use.

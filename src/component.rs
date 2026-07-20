@@ -68,7 +68,7 @@ pub enum Msg {
     FsChanged(Vec<PathBuf>),
 
     // <<E:scm>> git status snapshot (git/mod.rs defines the payload type).
-    // GitStatus(crate::git::StatusSnapshot),
+    GitStatus(crate::git::StatusSnapshot),
 
     // <<F:search>> full-text search results (views/search.rs defines the payload type).
     // SearchResults(crate::views::search::Results),
