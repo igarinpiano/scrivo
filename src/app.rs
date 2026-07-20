@@ -26,6 +26,7 @@ use crate::focus::{Focus, SideBarView};
 use crate::fs::watch::spawn_watch;
 use crate::keymap::{Keymap, WhenCtx, default_keymap};
 use crate::layout::{WorkbenchLayoutOpts, WorkbenchRects, compute_workbench_rects};
+use crate::palette::{Palette, PaletteAction, PaletteOutcome};
 use crate::terminal::input::encode_key;
 use crate::terminal::manager::TerminalManager;
 use crate::theme::{Theme, ThemeMode};
@@ -64,6 +65,11 @@ pub struct App {
     /// FS watcher feeding `Msg::FsChanged` to the Explorer (module C). Kept alive here; dropping
     /// it stops watching.
     _fs_watcher: Option<notify::RecommendedWatcher>,
+
+    /// Command palette / quick open overlay (module D), when open.
+    palette: Option<Palette>,
+    /// Focus to restore when an overlay (palette) closes.
+    focus_before_overlay: Focus,
 
     /// Focus to restore when the Side Bar is toggled back on / a view is re-focused.
     last_side_bar_focus: SideBarView,
@@ -114,6 +120,8 @@ impl App {
             nvim: None,
             editor_grid_size: (0, 0),
             _fs_watcher: fs_watcher,
+            palette: None,
+            focus_before_overlay: Focus::Editor(0),
             last_side_bar_focus: SideBarView::Explorer,
             screen: Rect::new(0, 0, 0, 0),
             should_quit: false,
@@ -267,6 +275,12 @@ impl App {
             return Cmd::None;
         }
 
+        // §7.3 priority 1: an open overlay (command palette / quick open) grabs all keys.
+        if self.palette.is_some() {
+            let outcome = self.palette.as_mut().unwrap().on_key(&key);
+            return self.handle_palette_outcome(outcome);
+        }
+
         // §7.3 priority 1a: an open menu grabs navigation keys.
         if self.menu_bar.is_open() {
             match self.menu_bar.handle_key(key.code) {
@@ -303,6 +317,39 @@ impl App {
         }
     }
 
+    fn open_palette(&mut self, palette: Palette) {
+        self.focus_before_overlay = self.focus;
+        self.focus = Focus::Overlay(palette.kind());
+        self.palette = Some(palette);
+        self.needs_redraw = true;
+    }
+
+    fn close_palette(&mut self) {
+        self.palette = None;
+        self.focus = self.focus_before_overlay;
+        self.needs_redraw = true;
+    }
+
+    fn handle_palette_outcome(&mut self, outcome: PaletteOutcome) -> Cmd {
+        match outcome {
+            PaletteOutcome::Consumed => {
+                self.needs_redraw = true;
+                Cmd::None
+            }
+            PaletteOutcome::Close => {
+                self.close_palette();
+                Cmd::None
+            }
+            PaletteOutcome::Activate(action) => {
+                self.close_palette();
+                match action {
+                    PaletteAction::RunCommand(id) => self.update(Msg::RunCommand(id)),
+                    PaletteAction::OpenFile(path) => self.update(Msg::OpenFile(path)),
+                }
+            }
+        }
+    }
+
     fn when_ctx(&self) -> WhenCtx {
         match self.focus {
             Focus::Editor(_) => WhenCtx::Editor,
@@ -316,6 +363,11 @@ impl App {
         // Only act on primary-button presses for now (§7.4 click routing); wheel/drag land with
         // the components that scroll/resize (modules B/A/H, boundary drag).
         if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            return Cmd::None;
+        }
+        // A click anywhere dismisses an open palette (like VSCode's overlay).
+        if self.palette.is_some() {
+            self.close_palette();
             return Cmd::None;
         }
         let rects = compute_workbench_rects(self.screen, &self.layout_opts);
@@ -436,6 +488,15 @@ impl App {
             ids::TOGGLE_MENU_BAR => {
                 self.layout_opts.menu_bar_visible = !self.layout_opts.menu_bar_visible;
             }
+            ids::COMMAND_PALETTE => {
+                let palette = Palette::command(&self.commands);
+                self.open_palette(palette);
+            }
+            ids::QUICK_OPEN => {
+                let palette = Palette::quick_open(&self.workspace_root);
+                self.open_palette(palette);
+            }
+            ids::CLOSE_OVERLAY => self.close_palette(),
             ids::VIEW_EXPLORER => self.activate_view(SideBarView::Explorer),
             ids::VIEW_SEARCH => self.activate_view(SideBarView::Search),
             ids::VIEW_SCM => self.activate_view(SideBarView::Scm),
@@ -529,6 +590,11 @@ impl App {
         // The menu dropdown floats above everything else it overlaps.
         if let Some(menu_rect) = rects.menu_bar {
             self.menu_bar.render_dropdown(menu_rect, buf, theme);
+        }
+
+        // The palette floats above the entire workbench (§4.4 overlay).
+        if let Some(palette) = &self.palette {
+            palette.render(self.screen, buf, theme);
         }
     }
 

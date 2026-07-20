@@ -23,6 +23,7 @@ futures = "0.3.33"
 ignore = "0.4.30"
 include_dir = "0.7.4"
 notify = "8.2.0"
+nucleo = "0.5.0"
 nvim-rs = { version = "0.9.2", features = ["use_tokio"] }
 portable-pty = "0.9.0"
 ratatui = "0.30.2"

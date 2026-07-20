@@ -11,6 +11,7 @@ mod focus;
 mod fs;
 mod keymap;
 mod layout;
+mod palette;
 mod terminal;
 mod theme;
 mod views;
