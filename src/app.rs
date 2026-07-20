@@ -99,6 +99,7 @@ impl App {
             &workspace_root,
         )));
         side_bar.register(Box::new(crate::views::scm::Scm::new()));
+        side_bar.register(Box::new(crate::views::search::Search::new()));
 
         // Watch the workspace for FS changes → Msg::FsChanged (module C). Best-effort.
         let fs_watcher = spawn_watch(&workspace_root, tx.clone());
@@ -215,6 +216,16 @@ impl App {
                 }
                 Cmd::None
             }
+            Msg::OpenFileAt { path, line, .. } => {
+                // Open then jump to the line (search results). `:<line>` moves the cursor.
+                if let Some(nvim) = &self.nvim {
+                    nvim.edit(path);
+                    nvim.command(&line.to_string());
+                    self.focus = Focus::Editor(0);
+                    self.needs_redraw = true;
+                }
+                Cmd::None
+            }
             Msg::FsChanged(ref _paths) => {
                 // Explorer (module C) refreshes; also re-read git status (module E).
                 let view_cmd = self.forward_to_active_view(&msg);
@@ -225,6 +236,7 @@ impl App {
                 self.status_bar.branch = snap.branch.clone();
                 self.forward_to_active_view(&msg)
             }
+            Msg::SearchResults(_) => self.forward_to_active_view(&msg),
             Msg::PtyOutput { id, ref bytes } => {
                 self.terminals.feed(id, bytes);
                 self.needs_redraw = true;

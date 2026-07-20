@@ -71,9 +71,15 @@ pub enum Msg {
     GitStatus(crate::git::StatusSnapshot),
 
     // <<F:search>> full-text search results (views/search.rs defines the payload type).
-    // SearchResults(crate::views::search::Results),
+    SearchResults(crate::views::search::Results),
     /// Explorer/QuickOpen (and friends) request the editor open a file.
     OpenFile(PathBuf),
+    /// Open a file and jump to a line/column (1-based). Search results emit this.
+    OpenFileAt {
+        path: PathBuf,
+        line: u32,
+        col: u32,
+    },
 
     // --- command execution (Phase 0: dispatch plumbing only, `CommandRegistry` fills in Phase 1+) ---
     RunCommand(CommandId),
