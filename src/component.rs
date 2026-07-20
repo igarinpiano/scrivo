@@ -62,7 +62,7 @@ pub enum Msg {
     },
 
     // <<B:editor>> Neovim RPC notifications (editor/nvim.rs defines `NvimEvent` per §6.4).
-    // Nvim(crate::editor::nvim::NvimEvent),
+    Nvim(crate::editor::nvim::NvimEvent),
 
     // --- filesystem (payload needs no other module's types, so this is live from Phase 0) ---
     FsChanged(Vec<PathBuf>),

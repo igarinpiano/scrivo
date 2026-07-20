@@ -5,6 +5,7 @@ mod app;
 mod commands;
 mod component;
 mod config;
+mod editor;
 mod event;
 mod focus;
 mod keymap;
@@ -185,8 +186,26 @@ async fn run(
 
     // Seed the layout with the real terminal size so mouse hit-testing works before the first
     // Resize event arrives.
-    if let Ok(size) = terminal.size() {
+    let size = terminal.size().unwrap_or_default();
+    if size.width > 0 {
         app.update(Msg::Resize(size.width, size.height));
+    }
+
+    // Spawn the embedded Neovim (module B). A failure (nvim not installed, etc.) is non-fatal:
+    // the rest of the workbench still runs and the editor area shows guidance (§8.8, §12).
+    match editor::nvim::NvimHandle::spawn(
+        editor::nvim::NvimAttachOpts {
+            total_cols: size.width.max(1),
+            total_rows: size.height.max(1),
+            cwd: app.workspace_root.clone(),
+            background: app.theme.nvim_background(),
+        },
+        tx.clone(),
+    )
+    .await
+    {
+        Ok(handle) => app.attach_nvim(handle),
+        Err(e) => tracing::error!(error = %format!("{e:#}"), "could not start embedded nvim"),
     }
 
     // Crossterm's blocking read loop lives on its own OS thread (event.rs); it forwards into
