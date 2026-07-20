@@ -10,19 +10,25 @@ mod focus;
 mod keymap;
 mod layout;
 mod theme;
+mod views;
 // Presentation-only widgets (Tree/List/InputBox) with no consumer yet — modules C/D/F wire
 // them into a real view starting Phase 1 (see `widgets/mod.rs`).
 #[allow(dead_code)]
 mod widgets;
+mod workbench;
 
 use std::io;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{
+    DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    supports_keyboard_enhancement,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -41,10 +47,15 @@ async fn main() -> anyhow::Result<()> {
 
     let config = Config::load().context("loading settings.toml")?;
 
+    // Resolve the theme now, while the real tty is still in cooked mode — `terminal-light`'s
+    // OSC 11 query needs it, and it must not fight the raw mode `TerminalGuard` is about to
+    // enable (§4.5, §7.1).
+    let theme_mode = theme::detect_mode(config.theme.mode);
+
     install_panic_hook();
     let mut guard = TerminalGuard::new().context("setting up terminal")?;
 
-    let result = run(&mut guard.terminal, config, workspace_root).await;
+    let result = run(&mut guard.terminal, config, workspace_root, theme_mode).await;
     // Restore the terminal *before* anything else touches stdout/stderr — including the error
     // report a few lines down, and the one `fn main`'s `Termination` impl prints after we
     // return (§7.1, §13: never leave the terminal broken).
@@ -96,6 +107,9 @@ fn init_tracing() -> anyhow::Result<tracing_appender::non_blocking::WorkerGuard>
 fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // Best-effort: pop the keyboard protocol before leaving raw mode. Harmless if it was
+        // never pushed.
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
         let _ = disable_raw_mode();
         let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
         default_hook(info);
@@ -107,6 +121,8 @@ fn install_panic_hook() {
 /// panic hook above (§7.1, §13 "パニックで端末破壊").
 struct TerminalGuard {
     terminal: Terminal<Backend>,
+    /// Whether the Kitty keyboard enhancement protocol was pushed (so it's popped on drop).
+    keyboard_enhanced: bool,
 }
 
 impl TerminalGuard {
@@ -115,14 +131,36 @@ impl TerminalGuard {
         let mut stdout = io::stdout();
         execute!(stdout, EnterAlternateScreen, EnableMouseCapture)
             .context("entering alternate screen")?;
+
+        // Opt into the Kitty keyboard protocol where supported, so `Ctrl+Shift+<letter>`
+        // arrives distinctly from `Ctrl+<letter>` (§9 has several such bindings). Legacy
+        // terminals can't disambiguate them at the byte level; there the Command Palette
+        // (`F1`), Activity Bar clicks, and the menu bar are the fallback access paths.
+        let keyboard_enhanced = supports_keyboard_enhancement().unwrap_or(false);
+        if keyboard_enhanced {
+            let _ = execute!(
+                stdout,
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+                )
+            );
+        }
+
         let terminal =
             Terminal::new(CrosstermBackend::new(stdout)).context("creating ratatui terminal")?;
-        Ok(TerminalGuard { terminal })
+        Ok(TerminalGuard {
+            terminal,
+            keyboard_enhanced,
+        })
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        if self.keyboard_enhanced {
+            let _ = execute!(self.terminal.backend_mut(), PopKeyboardEnhancementFlags);
+        }
         let _ = disable_raw_mode();
         let _ = execute!(
             self.terminal.backend_mut(),
@@ -139,9 +177,16 @@ async fn run(
     terminal: &mut Terminal<Backend>,
     config: Config,
     workspace_root: PathBuf,
+    theme_mode: crate::theme::ThemeMode,
 ) -> anyhow::Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
-    let mut app = App::new(config, workspace_root, tx.clone());
+    let mut app = App::new(config, workspace_root, theme_mode, tx.clone());
+
+    // Seed the layout with the real terminal size so mouse hit-testing works before the first
+    // Resize event arrives.
+    if let Ok(size) = terminal.size() {
+        app.update(Msg::Resize(size.width, size.height));
+    }
 
     // Crossterm's blocking read loop lives on its own OS thread (event.rs); it forwards into
     // the same channel every future async producer (PTY/nvim/FS/git — Phase 1+) will use.
