@@ -15,6 +15,7 @@ mod layout;
 mod palette;
 mod terminal;
 mod theme;
+mod tools;
 mod views;
 // Presentation-only widgets (Tree/List/InputBox) with no consumer yet — modules C/D/F wire
 // them into a real view starting Phase 1 (see `widgets/mod.rs`).

@@ -76,6 +76,8 @@ pub struct App {
     /// Current editor file/line, tracked from nvim events, for bookmark toggling + status bar.
     current_file: Option<PathBuf>,
     current_line: u32,
+    /// Whether `dirlens` is installed (module M: gates Project Insights, picks todo backend).
+    dirlens_available: bool,
 
     /// Focus to restore when the Side Bar is toggled back on / a view is re-focused.
     last_side_bar_focus: SideBarView,
@@ -113,6 +115,13 @@ impl App {
             bookmarks.clone(),
         )));
 
+        // Todo Tree + Project Insights (module M). Insights is gated on dirlens being installed.
+        let dirlens_available = crate::tools::dirlens::is_available();
+        side_bar.register(Box::new(crate::views::todo::TodoView::new()));
+        side_bar.register(Box::new(crate::views::insights::InsightsView::new(
+            dirlens_available,
+        )));
+
         // Watch the workspace for FS changes → Msg::FsChanged (module C). Best-effort.
         let fs_watcher = spawn_watch(&workspace_root, tx.clone());
 
@@ -139,6 +148,7 @@ impl App {
             bookmarks,
             current_file: None,
             current_line: 1,
+            dirlens_available,
             last_side_bar_focus: SideBarView::Explorer,
             screen: Rect::new(0, 0, 0, 0),
             should_quit: false,
@@ -263,7 +273,9 @@ impl App {
                 Cmd::None
             }
             Msg::Nvim(ev) => self.handle_nvim_event(ev),
-            Msg::Custom(_) => Cmd::None,
+            // Module-local async results (Todo/Insights, module M) ride Custom; deliver to the
+            // active view.
+            Msg::Custom(_) => self.forward_to_active_view(&msg),
         }
     }
 
@@ -491,8 +503,42 @@ impl App {
         self.needs_redraw = true;
         match view {
             SideBarView::Scm => self.refresh_git_status(),
+            SideBarView::Todo => self.todo_scan_cmd(),
+            SideBarView::Insights => self.insights_cmd(),
             _ => Cmd::None,
         }
+    }
+
+    /// Scan for TODO/FIXME (dirlens or rg) → `Msg::Custom(TodoResults)` (module M).
+    fn todo_scan_cmd(&self) -> Cmd {
+        let root = self.workspace_root.clone();
+        let available = self.dirlens_available;
+        Cmd::Spawn(Box::pin(async move {
+            let items = crate::tools::dirlens::todos(&root, available).await;
+            Some(Msg::Custom(Box::new(crate::views::todo::TodoResults(
+                items,
+            ))))
+        }))
+    }
+
+    /// Run the dirlens overview + impact (of the current file) → `Msg::Custom(InsightsData)`
+    /// (module M). No-op cmd when dirlens isn't installed.
+    fn insights_cmd(&self) -> Cmd {
+        if !self.dirlens_available {
+            return Cmd::None;
+        }
+        let root = self.workspace_root.clone();
+        let file = self.current_file.clone();
+        Cmd::Spawn(Box::pin(async move {
+            let overview = crate::tools::dirlens::overview(&root).await;
+            let impact = match &file {
+                Some(f) => crate::tools::dirlens::impact(&root, f).await,
+                None => None,
+            };
+            Some(Msg::Custom(Box::new(
+                crate::views::insights::InsightsData { overview, impact },
+            )))
+        }))
     }
 
     /// Spawn the first terminal (sized to the current panel content area) if none exist yet.

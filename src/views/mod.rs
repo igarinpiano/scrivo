@@ -14,9 +14,11 @@ use crate::focus::SideBarView;
 
 pub mod bookmarks;
 pub mod explorer;
+pub mod insights;
 pub mod placeholder;
 pub mod scm;
 pub mod search;
+pub mod todo;
 
 /// A panel that can be shown in the Side Bar.
 pub trait View: Component {
