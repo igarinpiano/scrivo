@@ -116,6 +116,14 @@ impl Handler for NvimHandler {
 /// a task per key instead would let concurrent `nvim_input` calls race and scramble typing.
 enum NvimReq {
     Input(String),
+    InputMouse {
+        button: String,
+        action: String,
+        modifier: String,
+        grid: i64,
+        row: i64,
+        col: i64,
+    },
     #[allow(dead_code)] // constructed by `command()` (gitsigns/error-lens toggles, modules J/L)
     Command(String),
     Edit(PathBuf),
@@ -150,6 +158,11 @@ impl NvimHandle {
 
         let mut cmd = Command::new("nvim");
         cmd.arg("--embed")
+            // Set the background *before* init runs so a background-aware colorscheme loaded by
+            // the user's config picks the right variant from the start (§4.5); init.lua stage 2
+            // re-asserts it via SCRIVO_BACKGROUND to win any conflict.
+            .arg("--cmd")
+            .arg(format!("set background={}", opts.background))
             .arg("-u")
             .arg(&init_path)
             // Make the vendored pack discoverable (§8.9) and avoid swap noise.
@@ -157,6 +170,7 @@ impl NvimHandle {
             .arg(format!("set packpath^={}", pack_root.display()))
             .arg("--cmd")
             .arg("set noswapfile")
+            .env("SCRIVO_BACKGROUND", opts.background)
             .current_dir(&opts.cwd);
 
         let (client, io, child) = create::new_child_cmd(&mut cmd, handler)
@@ -187,6 +201,18 @@ impl NvimHandle {
             while let Some(req) = req_rx.recv().await {
                 let result = match req {
                     NvimReq::Input(keys) => client.input(&keys).await.map(|_| ()),
+                    NvimReq::InputMouse {
+                        button,
+                        action,
+                        modifier,
+                        grid,
+                        row,
+                        col,
+                    } => {
+                        client
+                            .input_mouse(&button, &action, &modifier, grid, row, col)
+                            .await
+                    }
                     NvimReq::Command(cmd) => client.command(&cmd).await,
                     NvimReq::Edit(path) => client.command(&edit_command(&path)).await,
                     NvimReq::WriteAll => client.command("wa").await,
@@ -222,6 +248,26 @@ impl NvimHandle {
     /// Forward keys to nvim (`nvim_input` notation, `editor/input.rs`). Ordered (see `NvimReq`).
     pub fn input(&self, keys: &str) {
         self.send(NvimReq::Input(keys.to_string()));
+    }
+
+    /// Forward a mouse event to nvim (`nvim_input_mouse`, §8.5). `row`/`col` are relative to the
+    /// grid; the target grid is the one holding the cursor (the focused window).
+    pub fn input_mouse(&self, button: &str, action: &str, modifier: &str, row: i64, col: i64) {
+        let grid = self
+            .grids
+            .lock()
+            .ok()
+            .map(|m| m.cursor_grid)
+            .filter(|g| *g != 0)
+            .unwrap_or(1);
+        self.send(NvimReq::InputMouse {
+            button: button.to_string(),
+            action: action.to_string(),
+            modifier: modifier.to_string(),
+            grid,
+            row,
+            col,
+        });
     }
 
     /// Run an Ex command (`:w`, `:vsplit`, gitsigns Lua calls, …). Used by modules J/L/H.

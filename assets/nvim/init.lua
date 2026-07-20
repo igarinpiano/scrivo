@@ -30,6 +30,16 @@ o.showmode = false
 o.number = true
 o.signcolumn = "yes" -- keep width stable for gitsigns/bookmarks signs
 
+-- Match the editor's dark/light to scrivo's detected theme (§4.5, §8.2 step 4). Set here,
+-- AFTER the user's config, so scrivo wins the conflict — a colorscheme loaded above that reads
+-- `background` re-evaluates to the right variant. `SCRIVO_BACKGROUND` is exported by scrivo.
+do
+  local bg = os.getenv("SCRIVO_BACKGROUND")
+  if bg == "dark" or bg == "light" then
+    o.background = bg
+  end
+end
+
 -- Error Lens equivalent (§17.1): inline diagnostics as end-of-line virtual text.
 -- Pure built-in vim.diagnostic config; no extra plugin. Toggling is done from
 -- scrivo via nvim_command (see keymap/commands).

@@ -25,6 +25,8 @@ use crate::widgets::input_box::InputBoxState;
 pub enum PaletteAction {
     RunCommand(CommandId),
     OpenFile(PathBuf),
+    /// Check out a git branch/tag by name (status-bar branch picker, module J).
+    Checkout(String),
 }
 
 pub struct PaletteItem {
@@ -69,6 +71,12 @@ impl Palette {
             "Go to File",
             quick_open::file_items(root),
         )
+    }
+
+    /// A generic picker over caller-supplied items (e.g. the branch/tag checkout picker,
+    /// module J). Uses the `QuickOpen` overlay kind for focus purposes.
+    pub fn picker(title: &'static str, items: Vec<PaletteItem>) -> Self {
+        Self::build(OverlayKind::QuickOpen, title, items)
     }
 
     fn build(kind: OverlayKind, title: &'static str, items: Vec<PaletteItem>) -> Self {

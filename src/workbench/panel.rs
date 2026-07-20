@@ -14,15 +14,23 @@ pub enum PanelTab {
     Terminal,
     Output,
     Problems,
+    /// GitLens Commit Graph shown in the panel (right of PROBLEMS).
+    GitLens,
 }
 
 impl PanelTab {
-    const ALL: [PanelTab; 3] = [PanelTab::Terminal, PanelTab::Output, PanelTab::Problems];
+    const ALL: [PanelTab; 4] = [
+        PanelTab::Terminal,
+        PanelTab::Output,
+        PanelTab::Problems,
+        PanelTab::GitLens,
+    ];
     fn label(self) -> &'static str {
         match self {
             PanelTab::Terminal => "TERMINAL",
             PanelTab::Output => "OUTPUT",
             PanelTab::Problems => "PROBLEMS",
+            PanelTab::GitLens => "GITLENS",
         }
     }
 }
