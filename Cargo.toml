@@ -1,0 +1,28 @@
+[package]
+name = "scrivo"
+version = "0.1.0"
+edition = "2024"
+description = "A terminal-native, VSCode-like IDE built on an embedded Neovim."
+license = "Apache-2.0"
+repository = "https://github.com/igarinpiano/scrivo"
+homepage = "https://github.com/igarinpiano/scrivo"
+keywords = ["tui", "editor", "ide", "neovim", "terminal"]
+categories = ["command-line-utilities", "text-editors"]
+publish = false
+
+[[bin]]
+name = "scrivo"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+crossterm = "0.29.0"
+dirs = "6.0.0"
+ratatui = "0.30.2"
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1.53.0", features = ["rt-multi-thread", "macros", "sync", "time"] }
+toml = "1.1.3"
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = "0.3.23"
+vt100 = "0.16.2"
