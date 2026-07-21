@@ -43,6 +43,24 @@ use crate::workbench::status_bar::{StatusBar, StatusClick};
 /// `Msg::Custom`.
 pub struct ShowCommitDetail(pub String);
 
+/// Result of an off-thread `crate::git::commit_details` call. Carried on `Msg::Custom` — the git2
+/// diff/format work runs via `spawn_blocking` instead of inline on the main loop task.
+struct CommitDetailsResult {
+    sha: String,
+    lines: Vec<String>,
+}
+
+/// Result of an off-thread `crate::git::checkout` call. Carried on `Msg::Custom` — git2's
+/// `checkout_tree` runs via `spawn_blocking` instead of inline on the main loop task.
+struct CheckoutResult {
+    refname: String,
+    result: anyhow::Result<()>,
+}
+
+/// Result of an off-thread `crate::git::refs_for_picker` call. Carried on `Msg::Custom` — the
+/// branch/tag walk runs via `spawn_blocking` instead of inline on the main loop task.
+struct BranchPickerRefs(Vec<(String, String)>);
+
 pub struct App {
     pub workspace_root: PathBuf,
     pub config: Config,
@@ -282,11 +300,11 @@ impl App {
                 }
                 Cmd::None
             }
-            Msg::OpenFileAt { path, line, .. } => {
-                // Open then jump to the line (search results). `:<line>` moves the cursor.
+            Msg::OpenFileAt { path, line, col } => {
+                // Open then jump to the line+column (search results).
                 if let Some(nvim) = &self.nvim {
                     nvim.edit(path);
-                    nvim.command(&line.to_string());
+                    nvim.command(&format!("call cursor({line}, {col})"));
                     self.focus = Focus::Editor(0);
                     self.needs_redraw = true;
                 }
@@ -302,7 +320,10 @@ impl App {
                 self.status_bar.branch = snap.branch.clone();
                 self.forward_to_active_view(&msg)
             }
-            Msg::SearchResults(_) => self.forward_to_active_view(&msg),
+            // Deliver to the Search view's own state regardless of which Side Bar view is
+            // currently active, so results aren't lost if the user switched away while the
+            // search was still running.
+            Msg::SearchResults(_) => self.forward_to_view(SideBarView::Search, &msg),
             Msg::PtyOutput { id, ref bytes } => {
                 self.terminals.feed(id, bytes);
                 self.needs_redraw = true;
@@ -323,21 +344,67 @@ impl App {
                 } else if let Some(req) = any.downcast_ref::<ShowCommitDetail>() {
                     // GITLENS sidebar picked a commit — open its diff in a main-area Detail tab.
                     return self.open_commit_detail(&req.0);
+                } else if let Some(res) = any.downcast_ref::<CommitDetailsResult>() {
+                    self.detail_view.set_lines(res.lines.clone());
+                    self.editor_group.open_doc(
+                        TabKind::Detail,
+                        &format!("● {}", &res.sha[..res.sha.len().min(7)]),
+                    );
+                    self.focus = Focus::Editor(0);
+                    self.needs_redraw = true;
+                    return Cmd::None;
+                } else if let Some(res) = any.downcast_ref::<CheckoutResult>() {
+                    return match &res.result {
+                        Ok(()) => {
+                            if let Some(nvim) = &self.nvim {
+                                // Reload any buffers whose on-disk file changed under the checkout.
+                                nvim.command("checktime");
+                            }
+                            self.needs_redraw = true;
+                            Cmd::batch([self.refresh_git_status(), self.graph_load_cmd()])
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %format!("{e:#}"),
+                                refname = %res.refname,
+                                "checkout failed"
+                            );
+                            Cmd::None
+                        }
+                    };
+                } else if let Some(res) = any.downcast_ref::<BranchPickerRefs>() {
+                    let items: Vec<PaletteItem> = res
+                        .0
+                        .iter()
+                        .cloned()
+                        .map(|(label, refname)| PaletteItem {
+                            label,
+                            action: PaletteAction::Checkout(refname),
+                        })
+                        .collect();
+                    self.open_palette(Palette::picker("Checkout (branch / tag)", items));
+                    return Cmd::None;
                 }
                 self.forward_to_active_view(&msg)
             }
         }
     }
 
-    /// Open a commit's diff in a scrollable Detail tab in the main area (module J).
+    /// Open a commit's diff in a scrollable Detail tab in the main area (module J). The git2
+    /// diff/format work can be expensive for a large commit, so it runs off the main loop task.
     fn open_commit_detail(&mut self, sha: &str) -> Cmd {
-        let lines = crate::git::commit_details(&self.workspace_root, sha);
-        self.detail_view.set_lines(lines);
-        self.editor_group
-            .open_doc(TabKind::Detail, &format!("● {}", &sha[..sha.len().min(7)]));
-        self.focus = Focus::Editor(0);
-        self.needs_redraw = true;
-        Cmd::None
+        let root = self.workspace_root.clone();
+        let sha = sha.to_string();
+        Cmd::Spawn(Box::pin(async move {
+            let lines = tokio::task::spawn_blocking({
+                let root = root.clone();
+                let sha = sha.clone();
+                move || crate::git::commit_details(&root, &sha)
+            })
+            .await
+            .ok()?;
+            Some(Msg::Custom(Box::new(CommitDetailsResult { sha, lines })))
+        }))
     }
 
     /// Apply an editor-side event (`docs/DESIGN.md` §8.6): repaint on redraw, and update the
@@ -368,6 +435,13 @@ impl App {
             NvimEvent::Modified { buf, dirty } => self.editor_group.on_modified(buf, dirty),
             NvimEvent::BufClosed { buf } => self.editor_group.on_buf_closed(buf),
             NvimEvent::DirChanged { .. } => {}
+            NvimEvent::Disconnected { reason } => {
+                // The embedded editor died. Previously invisible (the I/O task's JoinHandle was
+                // never awaited); surface it both in the log and in the status bar, since the
+                // grid is now frozen and further input silently goes nowhere.
+                tracing::error!(reason, "nvim disconnected");
+                self.status_bar.mode = "NVIM DISCONNECTED".to_string();
+            }
         }
         self.needs_redraw = true;
         Cmd::None
@@ -395,6 +469,26 @@ impl App {
         } = self;
         let mut ctx = Self::ctx(commands, keymap, config, tx, workspace_root, focus);
         let cmd = side_bar.update_active(msg, &mut ctx);
+        self.needs_redraw = true;
+        cmd
+    }
+
+    /// Like `forward_to_active_view`, but targets a specific view's slot regardless of which one
+    /// is currently active — for async results (e.g. search) that must update their owning view's
+    /// state even while it's in the background, or the result is lost once it arrives.
+    fn forward_to_view(&mut self, kind: SideBarView, msg: &Msg) -> Cmd {
+        let App {
+            commands,
+            keymap,
+            config,
+            tx,
+            workspace_root,
+            focus,
+            side_bar,
+            ..
+        } = self;
+        let mut ctx = Self::ctx(commands, keymap, config, tx, workspace_root, focus);
+        let cmd = side_bar.update_view(kind, msg, &mut ctx);
         self.needs_redraw = true;
         cmd
     }
@@ -437,14 +531,26 @@ impl App {
             Focus::SideBar(_) => self.forward_to_active_view(&Msg::Key(key)),
             Focus::Panel(_) => {
                 if self.panel.active() == PanelTab::GitLens {
-                    // The panel shows the Commit Graph — navigate it (module J).
+                    // The panel shows the Commit Graph — Enter opens the selected commit's
+                    // detail as a tab, same as the main-area Commit Graph tab; other keys
+                    // navigate it (module J).
+                    if key.code == crossterm::event::KeyCode::Enter {
+                        if let Some(sha) = self.panel_graph.selected_sha() {
+                            return self.open_commit_detail(&sha);
+                        }
+                        return Cmd::None;
+                    }
                     self.panel_graph.on_key(&key);
                     self.needs_redraw = true;
-                } else if let Some(bytes) = encode_key(&key) {
-                    // Encode the key to raw bytes and write to the active shell (§7.3).
-                    self.terminals.write_input(&bytes);
-                    self.needs_redraw = true;
+                } else if self.panel.active() == PanelTab::Terminal {
+                    if let Some(bytes) = encode_key(&key) {
+                        // Encode the key to raw bytes and write to the active shell (§7.3).
+                        self.terminals.write_input(&bytes);
+                        self.needs_redraw = true;
+                    }
                 }
+                // OUTPUT/PROBLEMS are non-interactive placeholders (module content TBD) — keys
+                // are dropped rather than silently going to the hidden terminal.
                 Cmd::None
             }
             Focus::Editor(_) => {
@@ -490,35 +596,33 @@ impl App {
         }
     }
 
-    /// Open a branch/tag picker over the palette (VSCode-style branch button, module J).
+    /// Open a branch/tag picker over the palette (VSCode-style branch button, module J). The
+    /// branch/tag walk can be slow in a repo with many refs, so it runs off the main loop task.
     fn open_branch_picker(&mut self) -> Cmd {
-        let items: Vec<PaletteItem> = crate::git::refs_for_picker(&self.workspace_root)
-            .into_iter()
-            .map(|(label, refname)| PaletteItem {
-                label,
-                action: PaletteAction::Checkout(refname),
-            })
-            .collect();
-        self.open_palette(Palette::picker("Checkout (branch / tag)", items));
-        Cmd::None
+        let root = self.workspace_root.clone();
+        Cmd::Spawn(Box::pin(async move {
+            let refs = tokio::task::spawn_blocking(move || crate::git::refs_for_picker(&root))
+                .await
+                .ok()?;
+            Some(Msg::Custom(Box::new(BranchPickerRefs(refs))))
+        }))
     }
 
     /// Check out a branch/tag, reload changed buffers in nvim, and refresh git status + graph.
+    /// `checkout_tree` writes every changed file to disk, so it runs off the main loop task.
     fn checkout(&mut self, refname: &str) -> Cmd {
-        match crate::git::checkout(&self.workspace_root, refname) {
-            Ok(()) => {
-                if let Some(nvim) = &self.nvim {
-                    // Reload any buffers whose on-disk file changed under the checkout.
-                    nvim.command("checktime");
-                }
-                self.needs_redraw = true;
-                Cmd::batch([self.refresh_git_status(), self.graph_load_cmd()])
-            }
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"), refname, "checkout failed");
-                Cmd::None
-            }
-        }
+        let root = self.workspace_root.clone();
+        let refname = refname.to_string();
+        Cmd::Spawn(Box::pin(async move {
+            let result = tokio::task::spawn_blocking({
+                let root = root.clone();
+                let refname = refname.clone();
+                move || crate::git::checkout(&root, &refname)
+            })
+            .await
+            .ok()?;
+            Some(Msg::Custom(Box::new(CheckoutResult { refname, result })))
+        }))
     }
 
     fn open_palette(&mut self, palette: Palette) {
@@ -558,7 +662,12 @@ impl App {
     fn when_ctx(&self) -> WhenCtx {
         match self.focus {
             Focus::Editor(_) => WhenCtx::Editor,
-            Focus::Panel(_) => WhenCtx::Terminal,
+            // Only the TERMINAL tab is actually a terminal; the panel's other tabs (GitLens's
+            // Commit Graph, and the OUTPUT/PROBLEMS placeholders) are list/chrome-like, not a
+            // shell — a `WhenCtx::Terminal`-scoped binding (e.g. a raw passthrough key) must not
+            // fire while one of those is showing.
+            Focus::Panel(_) if self.panel.active() == PanelTab::Terminal => WhenCtx::Terminal,
+            Focus::Panel(_) => WhenCtx::List,
             Focus::Overlay(_) => WhenCtx::Overlay,
             Focus::ActivityBar | Focus::SideBar(_) | Focus::Menu => WhenCtx::List,
         }
@@ -592,9 +701,14 @@ impl App {
                 Some(TabKind::Detail) => self.detail_view.scroll(delta),
                 _ => {
                     if let Some(nvim) = &self.nvim {
-                        let inner = editor_inner(rects.editor_area);
-                        let (grid_row, grid_col) =
-                            (y.saturating_sub(inner.y), x.saturating_sub(inner.x));
+                        // Use the same rect the nvim grid is actually drawn/sized against
+                        // (accounts for the buffer tab bar row), not just the border inset —
+                        // otherwise the row nvim receives is off by one whenever tabs are shown.
+                        let content = self.editor_grid_rect(rects.editor_area);
+                        let (grid_row, grid_col) = (
+                            y.saturating_sub(content.y),
+                            x.saturating_sub(content.x),
+                        );
                         let action = if up { "up" } else { "down" };
                         nvim.input_mouse("wheel", action, "", grid_row as i64, grid_col as i64);
                     }
@@ -839,6 +953,24 @@ impl App {
         }
     }
 
+    /// Reveal + focus the panel's TERMINAL tab (shared by toggle/new/focus-next/focus-previous).
+    fn reveal_terminal_panel(&mut self) {
+        self.layout_opts.panel_visible = true;
+        self.panel.set_active(PanelTab::Terminal);
+        self.focus = Focus::Panel(0);
+    }
+
+    /// Reveal the panel and open a brand new terminal, sized to the current content area.
+    fn new_terminal(&mut self) {
+        self.reveal_terminal_panel();
+        let rects = compute_workbench_rects(self.screen, &self.layout_opts);
+        if let Some(panel_rect) = rects.panel
+            && let Some(inner) = Panel::content_inner(panel_rect)
+        {
+            self.terminals.spawn(inner.width, inner.height);
+        }
+    }
+
     /// Re-place gutter signs for all bookmarks in `file` when it's (re)opened (module L).
     fn restore_bookmark_signs(&self, file: &std::path::Path) {
         let Some(nvim) = &self.nvim else { return };
@@ -926,10 +1058,17 @@ impl App {
             }
             ids::TOGGLE_TERMINAL => {
                 // Reveal + focus the panel's TERMINAL tab, spawning a shell on first use.
-                self.layout_opts.panel_visible = true;
-                self.panel.set_active(PanelTab::Terminal);
-                self.focus = Focus::Panel(0);
+                self.reveal_terminal_panel();
                 self.ensure_terminal_started();
+            }
+            ids::TERMINAL_NEW => self.new_terminal(),
+            ids::TERMINAL_FOCUS_NEXT => {
+                self.reveal_terminal_panel();
+                self.terminals.focus_next();
+            }
+            ids::TERMINAL_FOCUS_PREVIOUS => {
+                self.reveal_terminal_panel();
+                self.terminals.focus_previous();
             }
             ids::TOGGLE_MENU_BAR => {
                 self.layout_opts.menu_bar_visible = !self.layout_opts.menu_bar_visible;

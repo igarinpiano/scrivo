@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use unicode_width::UnicodeWidthStr;
 
 use crate::theme::Theme;
 
@@ -149,7 +150,7 @@ impl EditorGroup {
         }
         let mut cursor = area.x;
         for tab in &self.tabs {
-            let w = tab_label(tab).chars().count() as u16;
+            let w = tab_label(tab).width() as u16;
             if x >= cursor && x < cursor + w {
                 return Some(tab.kind.clone());
             }
@@ -174,7 +175,7 @@ impl EditorGroup {
             };
             let width = area.width.saturating_sub(x - area.x);
             buf.set_stringn(x, area.y, &label, width as usize, style);
-            x += label.chars().count() as u16;
+            x += label.width() as u16;
             if x >= area.x + area.width {
                 break;
             }

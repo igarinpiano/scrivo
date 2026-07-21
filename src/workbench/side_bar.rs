@@ -99,6 +99,17 @@ impl SideBar {
         }
     }
 
+    /// Forward a message to a specific view's slot regardless of which view is currently active,
+    /// so an async result (e.g. search results) still lands in its owning view's state even when
+    /// that view isn't on screen right now — otherwise it would be silently dropped by whichever
+    /// unrelated view *is* active, and lost for good once its results arrive.
+    pub fn update_view(&mut self, kind: SideBarView, msg: &Msg, ctx: &mut Ctx) -> Cmd {
+        match self.views.iter_mut().find(|v| v.kind() == kind) {
+            Some(view) => view.update(msg, ctx),
+            None => Cmd::None,
+        }
+    }
+
     /// Draw the titled Side Bar frame (its border reflects focus) and render the active view
     /// inside it — so views draw *content only*, never their own outer frame.
     pub fn render(&self, area: Rect, buf: &mut Buffer, rc: &RenderCtx) {

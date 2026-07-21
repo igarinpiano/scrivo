@@ -8,6 +8,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, Clear, Widget};
+use unicode_width::UnicodeWidthStr;
 
 use crate::commands::{CommandId, ids};
 use crate::theme::Theme;
@@ -196,7 +197,7 @@ impl MenuBar {
     pub fn click_label(&mut self, area: Rect, x: u16) -> bool {
         let mut cursor = area.x + 1;
         for (i, menu) in self.menus.iter().enumerate() {
-            let w = menu.label.chars().count() as u16 + 2;
+            let w = menu.label.width() as u16 + 2;
             if x >= cursor && x < cursor + w {
                 self.open = if self.open == Some(i) { None } else { Some(i) };
                 self.selected = self.first_selectable(i);
@@ -218,7 +219,7 @@ impl MenuBar {
                 Style::default().fg(theme.fg).bg(theme.bg)
             };
             buf.set_string(x, area.y, &label, style);
-            x += label.chars().count() as u16;
+            x += label.width() as u16;
         }
     }
 
@@ -228,13 +229,13 @@ impl MenuBar {
         let open = self.open?;
         let mut x = bar.x + 1;
         for menu in self.menus.iter().take(open) {
-            x += menu.label.chars().count() as u16 + 2;
+            x += menu.label.width() as u16 + 2;
         }
         let menu = &self.menus[open];
         let width = menu
             .items
             .iter()
-            .map(|it| it.label.chars().count())
+            .map(|it| it.label.width())
             .max()
             .unwrap_or(4)
             .max(10) as u16

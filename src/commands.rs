@@ -22,6 +22,9 @@ pub mod ids {
     pub const TOGGLE_SIDEBAR: CommandId = "workbench.action.toggleSidebarVisibility";
     pub const TOGGLE_PANEL: CommandId = "workbench.action.togglePanel";
     pub const TOGGLE_TERMINAL: CommandId = "workbench.action.terminal.toggleTerminal";
+    pub const TERMINAL_NEW: CommandId = "workbench.action.terminal.new";
+    pub const TERMINAL_FOCUS_NEXT: CommandId = "workbench.action.terminal.focusNext";
+    pub const TERMINAL_FOCUS_PREVIOUS: CommandId = "workbench.action.terminal.focusPrevious";
     pub const VIEW_EXPLORER: CommandId = "workbench.view.explorer";
     pub const VIEW_SEARCH: CommandId = "workbench.view.search";
     pub const VIEW_SCM: CommandId = "workbench.view.scm";
@@ -149,6 +152,9 @@ pub fn register_builtin(reg: &mut CommandRegistry) {
         (TOGGLE_SIDEBAR, "View", "Toggle Side Bar Visibility"),
         (TOGGLE_PANEL, "View", "Toggle Panel"),
         (TOGGLE_TERMINAL, "Terminal", "Toggle Integrated Terminal"),
+        (TERMINAL_NEW, "Terminal", "Create New Terminal"),
+        (TERMINAL_FOCUS_NEXT, "Terminal", "Focus Next Terminal"),
+        (TERMINAL_FOCUS_PREVIOUS, "Terminal", "Focus Previous Terminal"),
         (VIEW_EXPLORER, "View", "Show Explorer"),
         (VIEW_SEARCH, "View", "Show Search"),
         (VIEW_SCM, "View", "Show Source Control"),

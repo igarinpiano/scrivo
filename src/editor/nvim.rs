@@ -81,6 +81,10 @@ pub enum NvimEvent {
     WinLayout,
     /// init.lua finished loading.
     Ready,
+    /// The nvim-rs I/O loop ended (nvim crashed, was killed, or the connection otherwise dropped)
+    /// while the app was still running. Previously this went unnoticed: the loop's `JoinHandle`
+    /// was stored but never awaited, so a dead editor produced no diagnostic anywhere.
+    Disconnected { reason: String },
 }
 
 #[derive(Clone)]
@@ -138,19 +142,22 @@ pub struct NvimHandle {
     grids: Arc<Mutex<GridModel>>,
     req_tx: tokio::sync::mpsc::UnboundedSender<NvimReq>,
     child: tokio::process::Child,
-    _io: tokio::task::JoinHandle<Result<(), Box<nvim_rs::error::LoopError>>>,
 }
 
 impl NvimHandle {
     /// Spawn `nvim --embed`, attach the ext UI, and propagate the detected background (§8.2).
     pub async fn spawn(opts: NvimAttachOpts, tx: MsgSender) -> anyhow::Result<Self> {
-        let init_path = ensure_assets_extracted().context("extracting nvim assets")?;
+        let init_path = tokio::task::spawn_blocking(ensure_assets_extracted)
+            .await
+            .context("joining asset-extraction task")?
+            .context("extracting nvim assets")?;
         let pack_root = init_path
             .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_default();
 
         let grids = Arc::new(Mutex::new(GridModel::default()));
+        let disconnect_tx = tx.clone();
         let handler = NvimHandler {
             grids: grids.clone(),
             tx,
@@ -226,12 +233,21 @@ impl NvimHandle {
             }
         });
 
-        Ok(NvimHandle {
-            grids,
-            req_tx,
-            child,
-            _io: io,
-        })
+        // Supervise the I/O loop: it normally runs for the app's whole lifetime, so its ending
+        // means nvim crashed, was killed, or the connection otherwise dropped. Dropping a
+        // `JoinHandle` doesn't cancel the task it refers to, so owning it here (rather than
+        // storing it unused on `NvimHandle`) doesn't change when the loop stops — it just makes
+        // sure something notices when it does.
+        tokio::spawn(async move {
+            let reason = match io.await {
+                Ok(Ok(())) => "nvim I/O loop exited".to_string(),
+                Ok(Err(e)) => format!("nvim I/O loop error: {e}"),
+                Err(e) => format!("nvim I/O loop task panicked: {e}"),
+            };
+            let _ = disconnect_tx.send(Msg::Nvim(NvimEvent::Disconnected { reason }));
+        });
+
+        Ok(NvimHandle { grids, req_tx, child })
     }
 
     /// The shared grid model, locked briefly at draw time by `editor/render.rs`.

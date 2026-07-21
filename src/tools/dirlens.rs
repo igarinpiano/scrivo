@@ -42,13 +42,15 @@ pub struct Impact {
 /// Whether `dirlens` is installed (checked once at startup; §17.4). Synchronous — runs during
 /// `App::new` before the event loop.
 pub fn is_available() -> bool {
-    std::process::Command::new("dirlens")
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    tokio::task::block_in_place(|| {
+        std::process::Command::new("dirlens")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    })
 }
 
 /// Collect TODO/FIXME items, preferring `dirlens -K --json -G`, falling back to `rg` (§17.2).

@@ -9,6 +9,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use unicode_width::UnicodeWidthStr;
 
 use crate::theme::Theme;
 
@@ -67,8 +68,8 @@ impl StatusBar {
         if y != area.y {
             return None;
         }
-        let branch_w = self.branch_text().chars().count() as u16;
-        let graph_w = Self::GRAPH_TEXT.chars().count() as u16;
+        let branch_w = self.branch_text().width() as u16;
+        let graph_w = Self::GRAPH_TEXT.width() as u16;
         let branch_start = area.x;
         let graph_start = branch_start + branch_w;
         if x >= branch_start && x < graph_start {
@@ -94,12 +95,12 @@ impl StatusBar {
         let _ = self.put(buf, x, area, &self.diag_text(), base);
 
         // Right: cursor position + file info, right-aligned, without clobbering the left cluster.
-        let left_end = area.x + (branch.chars().count() + Self::GRAPH_TEXT.chars().count()) as u16;
+        let left_end = area.x + (branch.width() + Self::GRAPH_TEXT.width()) as u16;
         let right = format!(
             "Ln {}, Col {}   {}   {}   {}   {} ",
             self.line, self.col, self.indent, self.encoding, self.language, self.mode
         );
-        let right_w = right.chars().count() as u16;
+        let right_w = right.width() as u16;
         if right_w < area.width {
             let rx = area.x + area.width - right_w;
             if rx >= left_end {
@@ -112,6 +113,6 @@ impl StatusBar {
     fn put(&self, buf: &mut Buffer, x: u16, area: Rect, text: &str, style: Style) -> u16 {
         let remaining = (area.x + area.width).saturating_sub(x);
         buf.set_stringn(x, area.y, text, remaining as usize, style);
-        (x + text.chars().count() as u16).min(area.x + area.width)
+        (x + text.width() as u16).min(area.x + area.width)
     }
 }

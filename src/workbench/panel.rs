@@ -6,6 +6,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, Widget};
+use unicode_width::UnicodeWidthStr;
 
 use crate::theme::Theme;
 
@@ -89,7 +90,7 @@ impl Panel {
         }
         let mut cursor = area.x + 1;
         for tab in PanelTab::ALL {
-            let w = tab.label().chars().count() as u16 + 2;
+            let w = tab.label().width() as u16 + 2;
             if x >= cursor && x < cursor + w {
                 return Some(tab);
             }
@@ -115,7 +116,7 @@ impl Panel {
                 Style::default().fg(theme.dim_fg).bg(theme.bg)
             };
             buf.set_string(x, area.y, &label, style);
-            x += label.chars().count() as u16;
+            x += label.width() as u16;
         }
 
         if let Some(content) = Self::content_area(area) {

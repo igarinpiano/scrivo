@@ -38,7 +38,7 @@ pub struct GitLensView {
     /// Selectable items as `(row index, commit sha)` for cursor navigation + Enter.
     selectable: Vec<(usize, Option<String>)>,
     cursor: usize,
-    scroll: usize,
+    scroll: std::cell::Cell<usize>,
     loaded: bool,
 }
 
@@ -49,7 +49,7 @@ impl GitLensView {
             rows: Vec::new(),
             selectable: Vec::new(),
             cursor: 0,
-            scroll: 0,
+            scroll: std::cell::Cell::new(0),
             loaded: false,
         }
     }
@@ -224,13 +224,14 @@ impl Component for GitLensView {
             .map(|(i, _)| *i)
             .unwrap_or(0);
         let height = area.height as usize;
-        let scroll = if cursor_row < self.scroll {
+        let scroll = if cursor_row < self.scroll.get() {
             cursor_row
-        } else if cursor_row >= self.scroll + height {
+        } else if cursor_row >= self.scroll.get() + height {
             cursor_row + 1 - height
         } else {
-            self.scroll
+            self.scroll.get()
         };
+        self.scroll.set(scroll);
 
         let selected_row = self.selectable.get(self.cursor).map(|(i, _)| *i);
         for (i, row) in self.rows.iter().enumerate().skip(scroll).take(height) {

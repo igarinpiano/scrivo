@@ -85,6 +85,9 @@ pub fn default_keymap() -> Keymap {
     g(Char('b'), ctrl, ids::TOGGLE_SIDEBAR);
     g(Char('j'), ctrl, ids::TOGGLE_PANEL);
     g(Char('`'), ctrl, ids::TOGGLE_TERMINAL);
+    g(Char('`'), ctrl_shift, ids::TERMINAL_NEW);
+    g(PageDown, ctrl_shift, ids::TERMINAL_FOCUS_NEXT);
+    g(PageUp, ctrl_shift, ids::TERMINAL_FOCUS_PREVIOUS);
 
     // Side Bar views.
     g(Char('e'), ctrl_shift, ids::VIEW_EXPLORER);

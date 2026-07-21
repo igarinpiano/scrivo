@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use unicode_width::UnicodeWidthStr;
 
 use crate::component::{MsgSender, PaneId};
 use crate::terminal::TerminalWidget;
@@ -64,6 +65,20 @@ impl TerminalManager {
         self.terminals.get_mut(self.active)
     }
 
+    /// Switch focus to the next terminal, wrapping around. No-op with 0 or 1 terminals.
+    pub fn focus_next(&mut self) {
+        if self.terminals.len() > 1 {
+            self.active = (self.active + 1) % self.terminals.len();
+        }
+    }
+
+    /// Switch focus to the previous terminal, wrapping around. No-op with 0 or 1 terminals.
+    pub fn focus_previous(&mut self) {
+        if self.terminals.len() > 1 {
+            self.active = (self.active + self.terminals.len() - 1) % self.terminals.len();
+        }
+    }
+
     fn find_mut(&mut self, id: PaneId) -> Option<&mut TerminalWidget> {
         self.terminals.iter_mut().find(|t| t.id() == id)
     }
@@ -79,7 +94,9 @@ impl TerminalManager {
     pub fn handle_exit(&mut self, id: PaneId) {
         if let Some(pos) = self.terminals.iter().position(|t| t.id() == id) {
             self.terminals.remove(pos);
-            if self.active >= self.terminals.len() {
+            if pos < self.active {
+                self.active = self.active.saturating_sub(1);
+            } else if self.active >= self.terminals.len() {
                 self.active = self.terminals.len().saturating_sub(1);
             }
         }
@@ -143,10 +160,10 @@ impl TerminalManager {
                 x,
                 area.y,
                 &label,
-                area.width.saturating_sub(x) as usize,
+                area.width.saturating_sub(x - area.x) as usize,
                 style,
             );
-            x += label.chars().count() as u16;
+            x += label.width() as u16;
             if x >= area.x + area.width {
                 break;
             }

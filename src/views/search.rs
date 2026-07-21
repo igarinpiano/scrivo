@@ -42,6 +42,10 @@ pub struct Search {
     results: Vec<SearchMatch>,
     /// The query the current `results` are for.
     searched_query: String,
+    /// The query of the most recently *dispatched* search. `Msg::SearchResults` for any other
+    /// query is a late/superseded response and is dropped, so a slow broad search can't overwrite
+    /// a narrower one the user has since asked for.
+    pending_query: String,
     selected: usize,
     rg_missing: bool,
 }
@@ -52,12 +56,14 @@ impl Search {
             input: InputBoxState::default(),
             results: Vec::new(),
             searched_query: String::new(),
+            pending_query: String::new(),
             selected: 0,
             rg_missing: false,
         }
     }
 
-    fn run_search(&self, query: String, ctx: &Ctx) -> Cmd {
+    fn run_search(&mut self, query: String, ctx: &Ctx) -> Cmd {
+        self.pending_query = query.clone();
         let root = ctx.workspace_root.to_path_buf();
         Cmd::Spawn(Box::pin(async move {
             let results = run_ripgrep(&root, &query).await;
@@ -119,6 +125,10 @@ impl Component for Search {
     fn update(&mut self, msg: &Msg, ctx: &mut Ctx) -> Cmd {
         match msg {
             Msg::SearchResults(results) => {
+                if results.query != self.pending_query {
+                    // A late result from a search the user has since superseded.
+                    return Cmd::None;
+                }
                 self.results = results.matches.clone();
                 self.searched_query = results.query.clone();
                 self.rg_missing = results.rg_missing;

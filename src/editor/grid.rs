@@ -90,6 +90,8 @@ impl Grid {
         if rows == 0 {
             return;
         }
+        let top = top.min(self.height);
+        let bot = bot.min(self.height);
         let width = self.width;
         let copy_row = |cells: &mut Vec<GridCell>, from: u16, to: u16| {
             for col in left..right.min(width) {

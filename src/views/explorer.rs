@@ -49,7 +49,7 @@ pub struct Explorer {
     nodes: Vec<FileNode>,
     /// Cursor index into the flattened visible rows.
     selected: usize,
-    scroll: usize,
+    scroll: std::cell::Cell<usize>,
 }
 
 impl Explorer {
@@ -58,7 +58,7 @@ impl Explorer {
             root: root.to_path_buf(),
             nodes: Vec::new(),
             selected: 0,
-            scroll: 0,
+            scroll: std::cell::Cell::new(0),
         };
         explorer.nodes = read_children(&explorer.root);
         explorer
@@ -246,13 +246,14 @@ impl Component for Explorer {
         let height = area.height as usize;
 
         // Keep the selection in view.
-        let scroll = if self.selected < self.scroll {
+        let scroll = if self.selected < self.scroll.get() {
             self.selected
-        } else if self.selected >= self.scroll + height {
+        } else if self.selected >= self.scroll.get() + height {
             self.selected + 1 - height
         } else {
-            self.scroll
+            self.scroll.get()
         };
+        self.scroll.set(scroll);
 
         for (i, (depth, node)) in rows.iter().enumerate().skip(scroll).take(height) {
             let y = area.y + (i - scroll) as u16;

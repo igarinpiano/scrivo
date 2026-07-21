@@ -78,7 +78,12 @@ pub fn render_grid(
 /// Draw floating windows (completion menu, hover, telescope) as overlays anchored within
 /// `area`. Positions are taken relative to the anchor; a bordered block frames each float.
 fn render_floats(model: &GridModel, area: Rect, buf: &mut Buffer, theme: &Theme) {
-    for (grid_id, info) in model.float_grids() {
+    // Paint in deterministic (creation-order) grid id order: `float_grids()` iterates a
+    // `HashMap`, whose order is arbitrary, which would otherwise make z-order for overlapping
+    // floats non-deterministic across runs.
+    let mut floats: Vec<_> = model.float_grids().collect();
+    floats.sort_by_key(|(grid_id, _)| *grid_id);
+    for (grid_id, info) in floats {
         if model.is_hidden(grid_id) {
             continue;
         }
