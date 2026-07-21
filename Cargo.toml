@@ -11,7 +11,7 @@ categories = ["command-line-utilities", "text-editors"]
 readme = "README.md"
 rust-version = "1.85"
 # Keep the published crate lean: distribution/release tooling is not part of the app.
-exclude = [".github/", "npm/", "scripts/", "RELEASING.md"]
+exclude = [".github/", "npm/", "scripts/"]
 
 [[bin]]
 name = "scrivo"
