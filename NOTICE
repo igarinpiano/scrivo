@@ -18,6 +18,7 @@ gitsigns.nvim
 --------------------------------------------------------------------------------
 Vendored at: assets/nvim/pack/scrivo/opt/gitsigns.nvim/
 Upstream:    https://github.com/lewis6991/gitsigns.nvim
+Version:     commit 31d6fb2d618bca1482b9f274751ead5f03461408 (2026-07-14)
 Used for:    Gutter signs, hunk stage/unstage/reset/preview, and inline
              current-line blame inside the embedded Neovim editor (see
              docs/DESIGN.md §8.9, §16).
@@ -45,9 +46,9 @@ License:     MIT
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
-(Verified verbatim against the upstream LICENSE file at vendoring-prep time,
-2026-07-19. The actual vendored copy under assets/nvim/pack/scrivo/opt/
-gitsigns.nvim/LICENSE at implementation time is the authoritative copy this
+(Verified verbatim against the vendored LICENSE at implementation time,
+2026-07-20, for the pinned commit above. The actual vendored copy under
+assets/nvim/pack/scrivo/opt/gitsigns.nvim/LICENSE is the authoritative copy this
 entry must match; if it drifts, update this NOTICE to match the vendored file,
 not the other way around.)
 
