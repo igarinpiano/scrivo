@@ -30,20 +30,18 @@ use crate::palette::{Palette, PaletteAction, PaletteItem, PaletteOutcome};
 use crate::terminal::input::encode_key;
 use crate::terminal::manager::TerminalManager;
 use crate::theme::{Theme, ThemeMode};
+use crate::views::detail::DetailView;
 use crate::views::graph::GraphView;
 use crate::workbench::activity_bar::ActivityBar;
-use crate::workbench::editor_group::EditorGroup;
+use crate::workbench::editor_group::{CloseOutcome, EditorGroup, TabKind};
 use crate::workbench::menu_bar::{MenuBar, MenuKeyResult};
 use crate::workbench::panel::{Panel, PanelTab};
 use crate::workbench::side_bar::SideBar;
 use crate::workbench::status_bar::{StatusBar, StatusClick};
 
-/// What the main editor area shows (module J: the GitLens status-bar button swaps in the graph).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MainView {
-    Editor,
-    CommitGraph,
-}
+/// A GITLENS-sidebar request to open a commit's detail in a main-area tab (module J). Carried on
+/// `Msg::Custom`.
+pub struct ShowCommitDetail(pub String);
 
 pub struct App {
     pub workspace_root: PathBuf,
@@ -70,13 +68,13 @@ pub struct App {
     nvim: Option<NvimHandle>,
     /// Last editor-area grid size pushed to nvim, so we only issue a resize when it changes.
     editor_grid_size: (u16, u16),
-    /// Editor tab bar — one tab per open nvim buffer (module H).
+    /// Editor tab bar — buffer tabs + scrivo doc tabs (module H).
     editor_group: EditorGroup,
-    /// Whether the main area shows the editor or the Commit Graph (module J status-bar button).
-    main_view: MainView,
-    /// Commit Graph instances App renders directly in the main area and the panel (module J).
+    /// Commit Graph shown in the main area (a doc tab) and the panel (module J).
     main_graph: GraphView,
     panel_graph: GraphView,
+    /// Scrollable detail doc (commit diff) shown when a Detail tab is active (module J).
+    detail_view: DetailView,
 
     /// FS watcher feeding `Msg::FsChanged` to the Explorer (module C). Kept alive here; dropping
     /// it stops watching.
@@ -100,6 +98,9 @@ pub struct App {
     /// Last known full-screen rect, kept so mouse hit-testing can recompute region rects
     /// outside of `view` (updated on `Resize` and on every `view`).
     screen: Rect,
+
+    /// Tick counter for throttled periodic work (external git-change polling).
+    tick_count: u64,
 
     should_quit: bool,
     needs_redraw: bool,
@@ -162,9 +163,9 @@ impl App {
             nvim: None,
             editor_grid_size: (0, 0),
             editor_group: EditorGroup::new(),
-            main_view: MainView::Editor,
             main_graph: GraphView::new(),
             panel_graph: GraphView::new(),
+            detail_view: DetailView::new(),
             _fs_watcher: fs_watcher,
             palette: None,
             focus_before_overlay: Focus::Editor(0),
@@ -174,9 +175,26 @@ impl App {
             dirlens_available,
             last_side_bar_focus: SideBarView::Explorer,
             screen: Rect::new(0, 0, 0, 0),
+            tick_count: 0,
             should_quit: false,
             needs_redraw: true,
         }
+    }
+
+    /// Periodic work on the redraw tick (§3.2). Polls git status every ~2s so an *external*
+    /// branch checkout (e.g. from VSCode while scrivo is open) is picked up, and asks nvim to
+    /// reload any buffers whose file changed under it (`checktime`).
+    fn on_tick(&mut self) -> Cmd {
+        self.tick_count = self.tick_count.wrapping_add(1);
+        // ~2 seconds at the 16ms tick.
+        const POLL_TICKS: u64 = 125;
+        if self.tick_count.is_multiple_of(POLL_TICKS) {
+            if let Some(nvim) = &self.nvim {
+                nvim.command("silent! checktime");
+            }
+            return self.refresh_git_status();
+        }
+        Cmd::None
     }
 
     /// Hand the app its embedded editor once `NvimHandle::spawn` succeeds (called from `run`).
@@ -254,7 +272,7 @@ impl App {
                 self.needs_redraw = true;
                 Cmd::None
             }
-            Msg::Tick => Cmd::None,
+            Msg::Tick => self.on_tick(),
             Msg::OpenFile(path) => {
                 // Open the file in the editor and focus it (§8.6). Explorer/QuickOpen emit this.
                 if let Some(nvim) = &self.nvim {
@@ -302,10 +320,24 @@ impl App {
                 if let Some(data) = any.downcast_ref::<crate::views::graph::GraphData>() {
                     self.main_graph.set_rows(data.0.clone());
                     self.panel_graph.set_rows(data.0.clone());
+                } else if let Some(req) = any.downcast_ref::<ShowCommitDetail>() {
+                    // GITLENS sidebar picked a commit — open its diff in a main-area Detail tab.
+                    return self.open_commit_detail(&req.0);
                 }
                 self.forward_to_active_view(&msg)
             }
         }
+    }
+
+    /// Open a commit's diff in a scrollable Detail tab in the main area (module J).
+    fn open_commit_detail(&mut self, sha: &str) -> Cmd {
+        let lines = crate::git::commit_details(&self.workspace_root, sha);
+        self.detail_view.set_lines(lines);
+        self.editor_group
+            .open_doc(TabKind::Detail, &format!("● {}", &sha[..sha.len().min(7)]));
+        self.focus = Focus::Editor(0);
+        self.needs_redraw = true;
+        Cmd::None
     }
 
     /// Apply an editor-side event (`docs/DESIGN.md` §8.6): repaint on redraw, and update the
@@ -416,37 +448,44 @@ impl App {
                 Cmd::None
             }
             Focus::Editor(_) => {
-                if self.main_view == MainView::CommitGraph {
-                    // The main area shows the Commit Graph — navigate it (module J).
-                    self.main_graph.on_key(&key);
-                    self.needs_redraw = true;
-                    Cmd::None
-                } else {
-                    self.forward_key_to_nvim(&key)
+                // Route to the active tab's content: a doc tab (graph/detail) scrolls; a buffer
+                // tab forwards to nvim.
+                match self.editor_group.active() {
+                    Some(TabKind::CommitGraph) => {
+                        // Enter opens the selected commit's detail as a tab (module J).
+                        if key.code == crossterm::event::KeyCode::Enter {
+                            if let Some(sha) = self.main_graph.selected_sha() {
+                                return self.open_commit_detail(&sha);
+                            }
+                            return Cmd::None;
+                        }
+                        self.main_graph.on_key(&key);
+                        self.needs_redraw = true;
+                        Cmd::None
+                    }
+                    Some(TabKind::Detail) => {
+                        self.detail_view.on_key(&key);
+                        self.needs_redraw = true;
+                        Cmd::None
+                    }
+                    _ => self.forward_key_to_nvim(&key),
                 }
             }
             _ => Cmd::None,
         }
     }
 
-    /// Handle a status-bar button click (module J): branch picker or Commit Graph toggle.
+    /// Handle a status-bar button click (module J): branch picker or Commit Graph tab.
     fn handle_status_click(&mut self, click: StatusClick) -> Cmd {
         match click {
             StatusClick::Branch => self.open_branch_picker(),
             StatusClick::CommitGraph => {
-                // Toggle the main area between the editor and the Commit Graph.
-                self.main_view = if self.main_view == MainView::CommitGraph {
-                    MainView::Editor
-                } else {
-                    MainView::CommitGraph
-                };
+                // Open the Commit Graph as a main-area tab (not covering the editor).
+                self.editor_group
+                    .open_doc(TabKind::CommitGraph, "Commit Graph");
                 self.focus = Focus::Editor(0);
                 self.needs_redraw = true;
-                if self.main_view == MainView::CommitGraph {
-                    self.graph_load_cmd()
-                } else {
-                    Cmd::None
-                }
+                self.graph_load_cmd()
             }
         }
     }
@@ -531,25 +570,36 @@ impl App {
         let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
         let lines = 3isize;
 
+        let delta = if up { -lines } else { lines };
+
+        // Panel: scroll the terminal (TERMINAL tab) or the commit graph (GITLENS tab).
         if let Some(panel_rect) = rects.panel
             && contains(panel_rect, x, y)
-            && self.panel.active() == PanelTab::Terminal
         {
-            self.terminals
-                .scroll_active(if up { lines } else { -lines });
+            match self.panel.active() {
+                PanelTab::Terminal => self.terminals.scroll_active(delta),
+                PanelTab::GitLens => self.panel_graph.scroll(delta),
+                _ => {}
+            }
             self.needs_redraw = true;
             return Cmd::None;
         }
 
-        if contains(rects.editor_area, x, y)
-            && let Some(nvim) = &self.nvim
-        {
-            // Forward as a wheel event so nvim scrolls the buffer (grid coords are approximate;
-            // nvim treats wheel position leniently).
-            let inner = editor_inner(rects.editor_area);
-            let (grid_row, grid_col) = (y.saturating_sub(inner.y), x.saturating_sub(inner.x));
-            let action = if up { "up" } else { "down" };
-            nvim.input_mouse("wheel", action, "", grid_row as i64, grid_col as i64);
+        // Editor: scroll the active doc tab, or forward the wheel to nvim for a buffer tab.
+        if contains(rects.editor_area, x, y) {
+            match self.editor_group.active() {
+                Some(TabKind::CommitGraph) => self.main_graph.scroll(delta),
+                Some(TabKind::Detail) => self.detail_view.scroll(delta),
+                _ => {
+                    if let Some(nvim) = &self.nvim {
+                        let inner = editor_inner(rects.editor_area);
+                        let (grid_row, grid_col) =
+                            (y.saturating_sub(inner.y), x.saturating_sub(inner.x));
+                        let action = if up { "up" } else { "down" };
+                        nvim.input_mouse("wheel", action, "", grid_row as i64, grid_col as i64);
+                    }
+                }
+            }
             self.needs_redraw = true;
         }
         Cmd::None
@@ -576,6 +626,21 @@ impl App {
         if self.palette.is_some() {
             self.close_palette();
             return Cmd::None;
+        }
+
+        // With a menu open: a click on a dropdown item runs it; a click anywhere outside the menu
+        // (bar + dropdown) dismisses it (VSCode-style), consuming that click.
+        if self.menu_bar.is_open()
+            && let Some(menu_rect) = rects.menu_bar
+        {
+            if let Some(cmd) = self.menu_bar.click_item(menu_rect, x, y) {
+                return self.update(Msg::RunCommand(cmd));
+            }
+            if !self.menu_bar.contains_click(menu_rect, x, y) {
+                self.menu_bar.close();
+                self.needs_redraw = true;
+                return Cmd::None;
+            }
         }
 
         // Menu bar click toggles a dropdown.
@@ -631,15 +696,24 @@ impl App {
         }
         if contains(rects.editor_area, x, y) {
             self.focus = Focus::Editor(0);
-            // A click on the tab row switches buffers (module H).
+            self.needs_redraw = true;
+            // A click on the tab row selects that tab (module H).
             let inner = editor_inner(rects.editor_area);
             let tab_row = Rect { height: 1, ..inner };
-            if let Some(buf_id) = self.editor_group.tab_at(tab_row, x, y)
-                && let Some(nvim) = &self.nvim
-            {
-                nvim.command(&format!("buffer {buf_id}"));
+            if let Some(kind) = self.editor_group.tab_at(tab_row, x, y) {
+                self.editor_group.set_active(kind.clone());
+                match kind {
+                    // Switching to a buffer tab points nvim at that buffer.
+                    TabKind::Buffer(id) => {
+                        if let Some(nvim) = &self.nvim {
+                            nvim.command(&format!("buffer {id}"));
+                        }
+                    }
+                    // Re-selecting the graph tab reloads it.
+                    TabKind::CommitGraph => return self.graph_load_cmd(),
+                    TabKind::Detail => {}
+                }
             }
-            self.needs_redraw = true;
             return Cmd::None;
         }
 
@@ -708,13 +782,13 @@ impl App {
     fn graph_load_cmd(&self) -> Cmd {
         let root = self.workspace_root.clone();
         Cmd::Spawn(Box::pin(async move {
-            let rows = tokio::task::spawn_blocking(move || {
+            let lines = tokio::task::spawn_blocking(move || {
                 let commits = crate::git::log::history(&root, 500);
-                crate::git::graph::assign_lanes(&commits)
+                crate::git::graph::build_graph(&commits)
             })
             .await
             .ok()?;
-            Some(Msg::Custom(Box::new(crate::views::graph::GraphData(rows))))
+            Some(Msg::Custom(Box::new(crate::views::graph::GraphData(lines))))
         }))
     }
 
@@ -797,6 +871,30 @@ impl App {
                 nvim.command(&format!("sign unplace {id} file={fname}"));
             }
         }
+    }
+
+    /// Cycle buffer tabs via nvim (`bnext`/`bprevious`); doc tabs are switched by click (module H).
+    fn cycle_tab(&mut self, next: bool) {
+        if let Some(nvim) = &self.nvim {
+            nvim.command(if next { "bnext" } else { "bprevious" });
+        }
+    }
+
+    /// Close the active tab (`Ctrl+W` / tab ✕, module H). A buffer is deleted in nvim (which
+    /// emits BufClosed to drop the tab, even for the last buffer → welcome screen); a doc tab is
+    /// dropped directly.
+    fn close_active_tab(&mut self) {
+        match self.editor_group.close_active() {
+            CloseOutcome::CloseBuffer(id) => {
+                if let Some(nvim) = &self.nvim {
+                    // Delete this specific buffer; nvim replaces the last one with a scratch
+                    // buffer, so the tab list empties and the welcome screen shows.
+                    nvim.command(&format!("bdelete {id}"));
+                }
+            }
+            CloseOutcome::ClosedDoc | CloseOutcome::Nothing => {}
+        }
+        self.needs_redraw = true;
     }
 
     fn run_command(&mut self, id: CommandId) -> Cmd {
@@ -887,23 +985,9 @@ impl App {
                     nvim.write_all();
                 }
             }
-            ids::NEXT_TAB => {
-                if let Some(nvim) = &self.nvim {
-                    nvim.command("bnext");
-                }
-            }
-            ids::PREV_TAB => {
-                if let Some(nvim) = &self.nvim {
-                    nvim.command("bprevious");
-                }
-            }
-            ids::CLOSE_TAB => {
-                // Close the current buffer (VSCode's Ctrl+W). `bp|bd#` deletes it without
-                // closing the window if others remain.
-                if let Some(nvim) = &self.nvim {
-                    nvim.command("bprevious | bdelete #");
-                }
-            }
+            ids::NEXT_TAB => self.cycle_tab(true),
+            ids::PREV_TAB => self.cycle_tab(false),
+            ids::CLOSE_TAB => self.close_active_tab(),
             ids::SPLIT_EDITOR | ids::SPLIT_EDITOR_DOWN => {
                 // Editor splits (§8.4) require scrivo-owned multi-window grid layout, which
                 // needs request/response nvim calls the current fire-and-forget RPC pump
@@ -1024,8 +1108,8 @@ impl App {
         }
     }
 
-    /// Draw the editor area: the framed EDITOR block with the tab bar (module H) and the live
-    /// nvim grid inside, falling back to a status placeholder while nvim starts up or failed.
+    /// Draw the editor area: the framed block with the tab bar (module H) and the active tab's
+    /// content — an nvim buffer, the Commit Graph, a Detail doc, or (no tabs) the welcome screen.
     fn render_editor_area(&self, area: Rect, buf: &mut Buffer) {
         let theme = &self.theme;
         let editor = Block::default()
@@ -1034,18 +1118,14 @@ impl App {
         let inner = editor.inner(area);
         editor.render(area, buf);
 
-        // GitLens button (status bar) swaps the main area for the Commit Graph (module J).
-        if self.main_view == MainView::CommitGraph {
-            let rc = RenderCtx {
-                theme,
-                focused: self.focus.is_editor(),
-            };
-            self.main_graph.view(inner, buf, &rc);
+        // No tabs open → welcome screen (VSCode-style empty editor).
+        if self.editor_group.is_empty() {
+            self.render_welcome(inner, buf);
             return;
         }
 
-        // Tab bar on the top inner row (module H), grid below.
-        let grid_area = if !self.editor_group.is_empty() && inner.height > 1 {
+        // Tab bar on the top inner row (module H), content below.
+        let content = if inner.height > 1 {
             let tab_row = Rect { height: 1, ..inner };
             self.editor_group.render(tab_row, buf, theme);
             Rect {
@@ -1057,17 +1137,44 @@ impl App {
             inner
         };
 
-        let drawn = self
-            .nvim
-            .as_ref()
-            .is_some_and(|nvim| render_editor(nvim, grid_area, buf, theme));
-        if drawn {
-            return;
+        match self.editor_group.active() {
+            Some(TabKind::CommitGraph) => {
+                let rc = RenderCtx {
+                    theme,
+                    focused: self.focus.is_editor(),
+                };
+                self.main_graph.view(content, buf, &rc);
+            }
+            Some(TabKind::Detail) => self.detail_view.render(content, buf, theme),
+            _ => {
+                // A buffer tab: render the live nvim grid, or a "starting up" note.
+                let drawn = self
+                    .nvim
+                    .as_ref()
+                    .is_some_and(|nvim| render_editor(nvim, content, buf, theme));
+                if !drawn {
+                    Paragraph::new("Starting Neovim…")
+                        .alignment(Alignment::Center)
+                        .style(Style::default().fg(theme.dim_fg))
+                        .render(content, buf);
+                }
+            }
         }
-        let inner = grid_area;
+    }
 
+    /// The empty-editor welcome screen shown when no tab is open (module H).
+    fn render_welcome(&self, area: Rect, buf: &mut Buffer) {
+        let theme = &self.theme;
         let lines = if self.nvim.is_some() {
-            vec![Line::from(""), Line::from("Starting Neovim…")]
+            vec![
+                Line::from(""),
+                Line::from("scrivo"),
+                Line::from(""),
+                Line::from("Ctrl+P        Go to File"),
+                Line::from("Ctrl+Shift+P  Command Palette"),
+                Line::from("Ctrl+`        Toggle Terminal"),
+                Line::from("Ctrl+Q        Quit"),
+            ]
         } else {
             vec![
                 Line::from(""),
@@ -1080,7 +1187,7 @@ impl App {
         Paragraph::new(lines)
             .alignment(Alignment::Center)
             .style(Style::default().fg(theme.dim_fg))
-            .render(inner, buf);
+            .render(area, buf);
     }
 }
 

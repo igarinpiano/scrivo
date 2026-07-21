@@ -229,6 +229,71 @@ pub fn refs_for_picker(root: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// A commit's details as text (header + patch), for the Detail tab (§16.2 "Commit Details").
+/// `sha` is any revision spec (short id works). Returns plain lines; the Detail view colors
+/// them by their diff prefix.
+pub fn commit_details(root: &Path, sha: &str) -> Vec<String> {
+    let repo = match Repository::discover(root) {
+        Ok(r) => r,
+        Err(_) => return vec!["(not a git repository)".into()],
+    };
+    let commit = match repo.revparse_single(sha).and_then(|o| o.peel_to_commit()) {
+        Ok(c) => c,
+        Err(e) => return vec![format!("could not load commit {sha}: {e}")],
+    };
+
+    let mut out = Vec::new();
+    out.push(format!("commit {}", commit.id()));
+    let author = commit.author();
+    out.push(format!(
+        "Author: {} <{}>",
+        author.name().unwrap_or("?"),
+        author.email().unwrap_or("?")
+    ));
+    out.push(format!("Date:   {}", format_time(commit.time().seconds())));
+    out.push(String::new());
+    for line in commit.message().unwrap_or("").lines() {
+        out.push(format!("    {line}"));
+    }
+    out.push(String::new());
+
+    // Diff against the first parent (or the empty tree for a root commit).
+    let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
+    if let Ok(tree) = commit.tree()
+        && let Ok(diff) = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
+    {
+        let _ = diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
+            let prefix = match line.origin() {
+                '+' | '-' | ' ' => line.origin().to_string(),
+                _ => String::new(),
+            };
+            let text = String::from_utf8_lossy(line.content());
+            out.push(format!("{prefix}{}", text.trim_end_matches('\n')));
+            true
+        });
+    }
+    out
+}
+
+fn format_time(secs: i64) -> String {
+    // Minimal UTC formatting without pulling in a date crate: YYYY-MM-DD HH:MM:SS.
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    // Convert days-since-epoch to a calendar date (civil calendar algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{d:02} {h:02}:{m:02}:{s:02} UTC")
+}
+
 /// Check out a branch or tag by name (`git checkout <ref>`), a safe (non-forced) checkout that
 /// fails on conflicting local changes.
 pub fn checkout(root: &Path, refname: &str) -> anyhow::Result<()> {
