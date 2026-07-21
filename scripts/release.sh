@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Cut a release: bump the version in Cargo.toml + npm/package.json, refresh the
-# lockfile, commit, and create an annotated tag. Pushing the tag triggers
-# .github/workflows/release.yml, which builds binaries and publishes the
-# GitHub Release + crates.io + npm.
+# lockfile, and commit. Publishing itself is a separate, manual step — push
+# this commit, then run the `publish-all` GitHub Actions workflow (Actions tab
+# -> publish-all -> Run workflow, or `gh workflow run publish-all.yml`). That
+# workflow builds binaries and publishes GitHub Releases + npm + crates.io via
+# Trusted Publishing (OIDC) — no tokens involved, and nothing runs from a tag
+# push, so this script never pushes or tags anything itself.
 #
 # Usage:
 #   scripts/release.sh X.Y.Z
-#
-# Then push (the script prints the exact command):
-#   git push origin <branch> && git push origin vX.Y.Z
 set -euo pipefail
 
 ver="${1:-}"
@@ -30,11 +30,6 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
-if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null; then
-  echo "error: tag v$ver already exists" >&2
-  exit 1
-fi
-
 echo "==> bumping Cargo.toml to $ver"
 # Replace the first `version = "..."` (the [package] version).
 sed -i.bak -E "0,/^version = \"[^\"]*\"/s//version = \"$ver\"/" Cargo.toml
@@ -49,12 +44,14 @@ cargo check --quiet
 
 git add Cargo.toml Cargo.lock npm/package.json
 git commit -m "Release v$ver"
-git tag -a "v$ver" -m "v$ver"
 
 branch="$(git rev-parse --abbrev-ref HEAD)"
 echo
-echo "Created commit + tag v$ver on '$branch'."
-echo "Push to trigger the release pipeline:"
+echo "Created commit on '$branch'."
+echo "Next steps:"
 echo
-echo "    git push origin $branch && git push origin v$ver"
+echo "    git push origin $branch"
+echo "    gh workflow run publish-all.yml -f version=$ver"
+echo
+echo "(or trigger 'publish-all' from the GitHub Actions tab instead of gh)."
 echo
