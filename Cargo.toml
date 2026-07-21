@@ -8,7 +8,10 @@ repository = "https://github.com/igarinpiano/scrivo"
 homepage = "https://github.com/igarinpiano/scrivo"
 keywords = ["tui", "editor", "ide", "neovim", "terminal"]
 categories = ["command-line-utilities", "text-editors"]
-publish = false
+readme = "README.md"
+rust-version = "1.85"
+# Keep the published crate lean: distribution/release tooling is not part of the app.
+exclude = [".github/", "npm/", "scripts/", "RELEASING.md"]
 
 [[bin]]
 name = "scrivo"
