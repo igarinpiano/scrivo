@@ -13,6 +13,7 @@ use crate::component::Component;
 use crate::focus::SideBarView;
 
 pub mod bookmarks;
+pub mod detail;
 pub mod explorer;
 pub mod gitlens;
 pub mod graph;

@@ -222,11 +222,10 @@ impl MenuBar {
         }
     }
 
-    /// Draw the open dropdown, if any, as an overlay just below its menu label. `bar` is the
-    /// menu bar's rect; the dropdown floats over whatever is beneath it.
-    pub fn render_dropdown(&self, bar: Rect, buf: &mut Buffer, theme: &Theme) {
-        let Some(open) = self.open else { return };
-        // Compute the x offset of the open menu label.
+    /// The rect the open dropdown occupies (below its menu label), or `None` if closed. Shared
+    /// by rendering and click hit-testing.
+    pub fn dropdown_rect(&self, bar: Rect) -> Option<Rect> {
+        let open = self.open?;
         let mut x = bar.x + 1;
         for menu in self.menus.iter().take(open) {
             x += menu.label.chars().count() as u16 + 2;
@@ -241,12 +240,49 @@ impl MenuBar {
             .max(10) as u16
             + 4;
         let height = menu.items.len() as u16 + 2;
-        let area = Rect {
+        Some(Rect {
             x,
             y: bar.y + 1,
             width: width.min(bar.width.saturating_sub(x.saturating_sub(bar.x))),
             height,
+        })
+    }
+
+    /// Whether `(x, y)` is inside the menu bar row or the open dropdown (so a click there should
+    /// not be treated as "outside the menu").
+    pub fn contains_click(&self, bar: Rect, x: u16, y: u16) -> bool {
+        let on_bar = y == bar.y && x >= bar.x && x < bar.x + bar.width;
+        let on_dropdown = self
+            .dropdown_rect(bar)
+            .is_some_and(|d| x >= d.x && x < d.x + d.width && y >= d.y && y < d.y + d.height);
+        on_bar || on_dropdown
+    }
+
+    /// Hit-test a click on the open dropdown to the command of the item clicked (if any), closing
+    /// the menu. Returns `None` for a click on a separator or outside the dropdown.
+    pub fn click_item(&mut self, bar: Rect, x: u16, y: u16) -> Option<CommandId> {
+        let area = self.dropdown_rect(bar)?;
+        let open = self.open?;
+        // Inner is inside the 1-cell border.
+        if x <= area.x || x >= area.x + area.width - 1 {
+            return None;
+        }
+        let row = y.checked_sub(area.y + 1)? as usize;
+        let cmd = self.menus[open].items.get(row).and_then(|it| it.command);
+        if cmd.is_some() {
+            self.close();
+        }
+        cmd
+    }
+
+    /// Draw the open dropdown, if any, as an overlay just below its menu label. `bar` is the
+    /// menu bar's rect; the dropdown floats over whatever is beneath it.
+    pub fn render_dropdown(&self, bar: Rect, buf: &mut Buffer, theme: &Theme) {
+        let Some(open) = self.open else { return };
+        let Some(area) = self.dropdown_rect(bar) else {
+            return;
         };
+        let menu = &self.menus[open];
         Clear.render(area, buf);
         let block = Block::default()
             .borders(Borders::ALL)

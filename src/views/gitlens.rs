@@ -27,15 +27,16 @@ pub struct GitLensData {
 /// A rendered row: either a section heading or an item.
 enum Row {
     Heading(String),
-    Item(String),
+    /// A selectable item; `sha` is set for commit rows (opens their detail on Enter).
+    Item(String, Option<String>),
     Empty(String),
 }
 
 pub struct GitLensView {
     data: Option<GitLensData>,
     rows: Vec<Row>,
-    /// Indices into `rows` that are selectable items (for cursor navigation).
-    selectable: Vec<usize>,
+    /// Selectable items as `(row index, commit sha)` for cursor navigation + Enter.
+    selectable: Vec<(usize, Option<String>)>,
     cursor: usize,
     scroll: usize,
     loaded: bool,
@@ -68,16 +69,20 @@ impl GitLensView {
             return;
         }
 
-        let section = |title: &str, items: Vec<String>, rows: &mut Vec<Row>| {
+        // Each item is (label, optional sha). Non-commit sections pass sha = None.
+        let section = |title: &str, items: Vec<(String, Option<String>)>, rows: &mut Vec<Row>| {
             rows.push(Row::Heading(title.to_string()));
             if items.is_empty() {
                 rows.push(Row::Empty("  (none)".into()));
             } else {
-                for it in items {
-                    rows.push(Row::Item(it));
+                for (label, sha) in items {
+                    rows.push(Row::Item(label, sha));
                 }
             }
             rows.push(Row::Empty(String::new()));
+        };
+        let plain = |labels: Vec<String>| -> Vec<(String, Option<String>)> {
+            labels.into_iter().map(|l| (l, None)).collect()
         };
 
         let branches = data
@@ -93,15 +98,15 @@ impl GitLensView {
                 format!("{marker}{b}")
             })
             .collect();
-        section("BRANCHES", branches, &mut rows);
+        section("BRANCHES", plain(branches), &mut rows);
         section(
             "REMOTES",
-            data.refs.remotes.iter().map(|r| format!("  {r}")).collect(),
+            plain(data.refs.remotes.iter().map(|r| format!("  {r}")).collect()),
             &mut rows,
         );
         section(
             "STASHES",
-            data.refs.stashes.iter().map(|s| format!("  {s}")).collect(),
+            plain(data.refs.stashes.iter().map(|s| format!("  {s}")).collect()),
             &mut rows,
         );
 
@@ -109,31 +114,47 @@ impl GitLensView {
             Some(f) => format!("FILE HISTORY — {f}"),
             None => "FILE HISTORY".to_string(),
         };
-        let history: Vec<String> = data
+        // Commit rows carry their sha so Enter opens the commit detail (module J).
+        let history: Vec<(String, Option<String>)> = data
             .history
             .iter()
-            .map(|c| format!("  {} {}  ({})", c.short_id, c.summary, c.time))
+            .map(|c| {
+                (
+                    format!("  {} {}  ({})", c.short_id, c.summary, c.time),
+                    Some(c.short_id.clone()),
+                )
+            })
             .collect();
         section(&fh_title, history, &mut rows);
 
         if let Some(prs) = &data.prs {
-            let items = prs
-                .iter()
-                .map(|p| format!("  #{} {}  ({} ← {})", p.number, p.title, p.author, p.head))
-                .collect();
+            let items = plain(
+                prs.iter()
+                    .map(|p| format!("  #{} {}  ({} ← {})", p.number, p.title, p.author, p.head))
+                    .collect(),
+            );
             section("PULL REQUESTS", items, &mut rows);
         }
 
         self.selectable = rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| matches!(r, Row::Item(_)))
-            .map(|(i, _)| i)
+            .filter_map(|(i, r)| match r {
+                Row::Item(_, sha) => Some((i, sha.clone())),
+                _ => None,
+            })
             .collect();
         self.rows = rows;
         if self.cursor >= self.selectable.len() {
             self.cursor = 0;
         }
+    }
+
+    /// The sha of the selected item, if it's a commit row.
+    fn selected_sha(&self) -> Option<String> {
+        self.selectable
+            .get(self.cursor)
+            .and_then(|(_, sha)| sha.clone())
     }
 
     fn move_cursor(&mut self, delta: isize) {
@@ -146,7 +167,7 @@ impl GitLensView {
 }
 
 impl Component for GitLensView {
-    fn update(&mut self, msg: &Msg, _ctx: &mut Ctx) -> Cmd {
+    fn update(&mut self, msg: &Msg, ctx: &mut Ctx) -> Cmd {
         match msg {
             Msg::Custom(any) => {
                 if let Some(data) = any.downcast_ref::<GitLensData>() {
@@ -167,6 +188,14 @@ impl Component for GitLensView {
                 match key.code {
                     Down | Char('j') => self.move_cursor(1),
                     Up | Char('k') => self.move_cursor(-1),
+                    Enter => {
+                        // On a commit row, open its detail in a main-area tab (module J).
+                        if let Some(sha) = self.selected_sha() {
+                            let _ = ctx
+                                .tx
+                                .send(Msg::Custom(Box::new(crate::app::ShowCommitDetail(sha))));
+                        }
+                    }
                     _ => {}
                 }
                 Cmd::None
@@ -189,7 +218,11 @@ impl Component for GitLensView {
         }
 
         // Keep the selected item's row on screen.
-        let cursor_row = self.selectable.get(self.cursor).copied().unwrap_or(0);
+        let cursor_row = self
+            .selectable
+            .get(self.cursor)
+            .map(|(i, _)| *i)
+            .unwrap_or(0);
         let height = area.height as usize;
         let scroll = if cursor_row < self.scroll {
             cursor_row
@@ -199,9 +232,10 @@ impl Component for GitLensView {
             self.scroll
         };
 
+        let selected_row = self.selectable.get(self.cursor).map(|(i, _)| *i);
         for (i, row) in self.rows.iter().enumerate().skip(scroll).take(height) {
             let y = area.y + (i - scroll) as u16;
-            let selected = self.selectable.get(self.cursor) == Some(&i);
+            let selected = selected_row == Some(i);
             let (text, mut style) = match row {
                 Row::Heading(h) => (
                     h.clone(),
@@ -209,7 +243,7 @@ impl Component for GitLensView {
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Row::Item(it) => (it.clone(), Style::default().fg(theme.fg)),
+                Row::Item(it, _) => (it.clone(), Style::default().fg(theme.fg)),
                 Row::Empty(e) => (e.clone(), Style::default().fg(theme.dim_fg)),
             };
             if selected {

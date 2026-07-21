@@ -1,36 +1,34 @@
-//! Commit graph lane assignment (`docs/DESIGN.md` §16.2): assign each commit a lane (column) so
-//! concurrent branches render side by side, in the style of `tig`/`lazygit`/`gitui`. The
-//! rendering (box-drawing chars) is done by `views/graph.rs`; this file only computes lanes.
+//! Commit graph rendering (`docs/DESIGN.md` §16.2): assign each commit a lane (column) so
+//! concurrent branches render side by side, and emit box-drawing lines — commit lines plus the
+//! connector lines that show branches (`│╲`) and merges (`│╱`), in the style of `git log
+//! --graph` / `tig` / `lazygit`.
 
 use git2::Oid;
 
 use crate::git::log::CommitInfo;
 
-/// One row of the graph: a commit, its lane, and the set of lanes "active" (carrying a pending
-/// commit) just before this row — enough for the view to draw the vertical bars + the node.
+/// One rendered line of the graph: either a commit (node + lanes) or a connector line between
+/// two commits (the diagonals that split/join lanes).
 #[derive(Debug, Clone)]
-pub struct GraphRow {
-    pub commit: CommitInfo,
-    /// The column this commit's node sits in.
-    pub lane: usize,
-    /// For each lane index, whether a branch line passes through this row (drawn as `│`).
-    pub lanes: Vec<bool>,
+pub enum GraphLine {
+    Commit {
+        commit: CommitInfo,
+        /// Pre-rendered graph column (box-drawing chars), two cells per lane.
+        prefix: String,
+    },
+    Connector {
+        prefix: String,
+    },
 }
 
-/// Assign lanes to a topologically-ordered commit list (newest first).
-///
-/// The classic algorithm: keep a set of "active lanes", each expecting a particular commit id
-/// (the next ancestor along that branch). For each commit, claim the lane expecting it (or a
-/// fresh lane), then replace that lane's expectation with the commit's first parent and open new
-/// lanes for any additional parents (a merge).
-pub fn assign_lanes(commits: &[CommitInfo]) -> Vec<GraphRow> {
-    // Each entry: the Oid this lane is currently waiting to place, or None if free.
+/// Build the full list of graph lines for a topologically-ordered commit list (newest first).
+pub fn build_graph(commits: &[CommitInfo]) -> Vec<GraphLine> {
+    // Each lane holds the Oid it's currently waiting to place, or None if free.
     let mut active: Vec<Option<Oid>> = Vec::new();
-    let mut rows = Vec::with_capacity(commits.len());
+    let mut lines = Vec::new();
 
     for commit in commits {
-        // Find the lane expecting this commit, else the first free lane, else a new one.
-        let lane = active
+        let node = active
             .iter()
             .position(|l| *l == Some(commit.id))
             .or_else(|| active.iter().position(|l| l.is_none()))
@@ -39,40 +37,60 @@ pub fn assign_lanes(commits: &[CommitInfo]) -> Vec<GraphRow> {
                 active.len() - 1
             });
 
-        // Snapshot which lanes have a line passing through this row (before the update).
-        let lanes: Vec<bool> = active
-            .iter()
-            .enumerate()
-            .map(|(i, l)| i == lane || l.is_some())
-            .collect();
-
-        rows.push(GraphRow {
+        // Commit line: ● at the node, │ at every other occupied lane.
+        let mut prefix = String::new();
+        let width = active.len().max(node + 1);
+        for i in 0..width {
+            let ch = if i == node {
+                '●'
+            } else if active.get(i).map(|l| l.is_some()).unwrap_or(false) {
+                '│'
+            } else {
+                ' '
+            };
+            prefix.push(ch);
+            prefix.push(' ');
+        }
+        lines.push(GraphLine::Commit {
             commit: commit.clone(),
-            lane,
-            lanes,
+            prefix,
         });
 
-        // Any *other* lanes also waiting on this commit merge into `lane`; free them.
-        for (i, l) in active.iter_mut().enumerate() {
-            if i != lane && *l == Some(commit.id) {
-                *l = None;
-            }
+        // Lanes (other than the node) that were also waiting on this commit merge into it.
+        let merged: Vec<usize> = active
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| *i != node && **l == Some(commit.id))
+            .map(|(i, _)| i)
+            .collect();
+        for &i in &merged {
+            active[i] = None;
         }
 
-        // This lane now follows the first parent; extra parents open new lanes (merge).
+        // The node follows its first parent; extra parents open new lanes (a merge).
+        let mut branched: Vec<usize> = Vec::new();
         match commit.parents.split_first() {
             Some((first, rest)) => {
-                active[lane] = Some(*first);
+                active[node] = Some(*first);
                 for parent in rest {
-                    // Reuse a free lane if one exists, else append.
-                    if let Some(free) = active.iter().position(|l| l.is_none()) {
+                    let lane = if let Some(free) = active.iter().position(|l| l.is_none()) {
                         active[free] = Some(*parent);
+                        free
                     } else {
                         active.push(Some(*parent));
-                    }
+                        active.len() - 1
+                    };
+                    branched.push(lane);
                 }
             }
-            None => active[lane] = None, // root commit
+            None => active[node] = None,
+        }
+
+        // Emit a connector line when the node splits (merge → extra parents) or lanes joined it.
+        if !branched.is_empty() || !merged.is_empty() {
+            lines.push(GraphLine::Connector {
+                prefix: connector_line(&active, node, &branched, &merged),
+            });
         }
 
         // Trim trailing free lanes to keep the graph narrow.
@@ -81,7 +99,56 @@ pub fn assign_lanes(commits: &[CommitInfo]) -> Vec<GraphRow> {
         }
     }
 
-    rows
+    lines
+}
+
+/// Render a connector line: continuing lanes as `│`, plus diagonals from the node out to each
+/// branched lane (`╲`/`╱`) and in from each merged lane.
+fn connector_line(
+    active: &[Option<Oid>],
+    node: usize,
+    branched: &[usize],
+    merged: &[usize],
+) -> String {
+    let width = active.len().max(node + 1).max(
+        branched
+            .iter()
+            .chain(merged.iter())
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0),
+    );
+    let mut cells = vec![' '; width];
+    for (i, cell) in cells.iter_mut().enumerate() {
+        if active.get(i).map(|l| l.is_some()).unwrap_or(false) {
+            *cell = '│';
+        }
+    }
+    // The node lane continues down (first parent), unless it went nowhere.
+    if active.get(node).map(|l| l.is_some()).unwrap_or(false) {
+        cells[node] = '│';
+    }
+    // A branch splits outward from the node (top at node → bottom at the new lane): `╲` to the
+    // right, `╱` to the left, like `git log --graph`'s `|\`.
+    for &lane in branched {
+        if lane < cells.len() && lane != node {
+            cells[lane] = if lane > node { '╲' } else { '╱' };
+        }
+    }
+    // A merge joins inward toward the node (top at the old lane → bottom at the node): the
+    // opposite diagonal, like `|/`.
+    for &lane in merged {
+        if lane < cells.len() && lane != node {
+            cells[lane] = if lane > node { '╱' } else { '╲' };
+        }
+    }
+    // Two cells per lane (matching the commit line's spacing).
+    let mut s = String::new();
+    for c in cells {
+        s.push(c);
+        s.push(' ');
+    }
+    s
 }
 
 #[cfg(test)]
@@ -103,33 +170,37 @@ mod tests {
         }
     }
 
-    #[test]
-    fn linear_history_is_single_lane() {
-        // 3 -> 2 -> 1 -> (root)
-        let commits = vec![commit(3, &[2]), commit(2, &[1]), commit(1, &[])];
-        let rows = assign_lanes(&commits);
-        assert_eq!(rows.len(), 3);
-        assert!(rows.iter().all(|r| r.lane == 0));
+    fn commit_lines(lines: &[GraphLine]) -> Vec<&CommitInfo> {
+        lines
+            .iter()
+            .filter_map(|l| match l {
+                GraphLine::Commit { commit, .. } => Some(commit),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
-    fn merge_opens_a_second_lane() {
-        // 4 is a merge of 3 and 2; both descend from 1.
+    fn linear_history_has_no_connectors() {
+        let commits = vec![commit(3, &[2]), commit(2, &[1]), commit(1, &[])];
+        let lines = build_graph(&commits);
+        // Only commit lines, no connectors, for a straight history.
+        assert!(lines.iter().all(|l| matches!(l, GraphLine::Commit { .. })));
+        assert_eq!(commit_lines(&lines).len(), 3);
+    }
+
+    #[test]
+    fn merge_produces_a_connector_line() {
+        // 4 merges 3 and 2, both from 1.
         let commits = vec![
             commit(4, &[3, 2]),
             commit(3, &[1]),
             commit(2, &[1]),
             commit(1, &[]),
         ];
-        let rows = assign_lanes(&commits);
-        // The two branch tips (commits 3 and 2) must land on different lanes, and the graph
-        // must widen to two lanes somewhere below the merge.
-        let lane_of = |summary: &str| {
-            rows.iter()
-                .find(|r| r.commit.summary == summary)
-                .map(|r| r.lane)
-        };
-        assert_ne!(lane_of("commit 3"), lane_of("commit 2"));
-        assert!(rows.iter().any(|r| r.lanes.len() >= 2));
+        let lines = build_graph(&commits);
+        // The merge opens a second parent lane → at least one connector line with a diagonal.
+        assert!(lines.iter().any(|l| matches!(l, GraphLine::Connector { prefix } if prefix.contains('╲') || prefix.contains('╱'))));
+        assert_eq!(commit_lines(&lines).len(), 4);
     }
 }
