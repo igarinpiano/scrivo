@@ -49,8 +49,12 @@ jobs:
       - name: Install Neovim (Windows)
         # Windows は保証対象外だが、ネイティブでビルドは通るため
         # nvim 依存テストが実バイナリに対して動くかは一応確かめられる。
+        # choco はユーザー PATH に追加するだけなので後続ステップには効かない。
+        # 後続ステップから見えるよう GITHUB_PATH に明示的に追加する。
         if: runner.os == 'Windows'
-        run: choco install neovim -y --no-progress
+        run: |
+          choco install neovim -y --no-progress
+          echo "C:\tools\neovim\nvim-win64\bin" >> "$GITHUB_PATH"
 
       - name: Install build deps + Neovim (Linux)
         # libgit2 / openssl のリンクに pkg-config / libssl-dev / cmake が必要
