@@ -66,8 +66,12 @@ jobs:
           sudo apt-get install -y pkg-config libssl-dev cmake neovim
 
       - name: Install Neovim (macOS)
+        # ランナーイメージに含まれる AWS CLI 用の aws/tap が Homebrew の tap 信頼
+        # 機能で未信頼扱いとなり、brew install の度に警告が出る。使わないので untap する。
         if: runner.os == 'macOS'
-        run: brew install neovim
+        run: |
+          brew untap aws/tap || true
+          brew install neovim
 
       - name: Verify Neovim on PATH
         # テストが skip されるのか、実際に動くのかを区別するために確認する。
