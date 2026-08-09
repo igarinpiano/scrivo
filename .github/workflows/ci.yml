@@ -1,7 +1,7 @@
 # CI: cargo fmt / clippy / test / release build をランナー OS ごとに実行する。
 # ランナーの追加・変更は下の matrix.os のリストを編集するだけ。
 #   - 追加例: Windows なら `- windows-latest` を足し、各ステップの OS 別対応を追記する
-#     （ただし scrivo は Neovim を FIFO で駆動する Unix 前提のため、通常は対象外）
+#     （Windows での動作は保証対象外。CI で何が落ちるかを観察する用途に留める）
 #   - MSRV（Cargo.toml の rust-version）チェックは下の msrv ジョブ
 #
 # トリガー: main への push と PR。.github/workflows/publish-all.yml（公開処理）とは別。
@@ -46,6 +46,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Install Neovim (Windows)
+        # Windows は保証対象外だが、ネイティブでビルドは通るため
+        # nvim 依存テストが実バイナリに対して動くかは一応確かめられる。
+        if: runner.os == 'Windows'
+        run: choco install neovim -y --no-progress
+
       - name: Install build deps + Neovim (Linux)
         # libgit2 / openssl のリンクに pkg-config / libssl-dev / cmake が必要
         # （publish-all.yml の build と同じ依存）。ランナーの既定に入っている
@@ -58,6 +64,10 @@ jobs:
       - name: Install Neovim (macOS)
         if: runner.os == 'macOS'
         run: brew install neovim
+
+      - name: Verify Neovim on PATH
+        # テストが skip されるのか、実際に動くのかを区別するために確認する。
+        run: nvim --version
 
       - uses: dtolnay/rust-toolchain@stable
         with:
