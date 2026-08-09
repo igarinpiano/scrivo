@@ -29,7 +29,11 @@ impl SideBar {
                 "⑂",
             )),
             Box::new(PlaceholderView::new(SideBarView::Outline, "OUTLINE", "≡")),
-            Box::new(PlaceholderView::new(SideBarView::GitLens, "GITLENS", "⎇")),
+            Box::new(PlaceholderView::new(
+                SideBarView::GitTools,
+                "GIT TOOLS",
+                "⎇",
+            )),
             Box::new(PlaceholderView::new(
                 SideBarView::Graph,
                 "COMMIT GRAPH",

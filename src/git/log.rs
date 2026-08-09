@@ -1,5 +1,5 @@
 //! Commit history via git2 revwalk (`docs/DESIGN.md` §6.7, §16). `CommitInfo` is the shared
-//! commit type reused by the Commit Graph (module K, `git/graph.rs`) and the GitLens history
+//! commit type reused by the Commit Graph (module K, `git/graph.rs`) and the Git Tools history
 //! panels (module J), so it lives here as the one definition (§6.7).
 
 use std::path::Path;

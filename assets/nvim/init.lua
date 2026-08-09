@@ -40,7 +40,7 @@ do
   end
 end
 
--- Error Lens equivalent (§17.1): inline diagnostics as end-of-line virtual text.
+-- Diagnostics view (§17.1): inline diagnostics as end-of-line virtual text.
 -- Pure built-in vim.diagnostic config; no extra plugin. Toggling is done from
 -- scrivo via nvim_command (see keymap/commands).
 pcall(function()
@@ -129,12 +129,12 @@ pcall(function()
   vim.fn.sign_define("ScrivoBookmark", { text = "🔖", texthl = "Todo" })
 end)
 
--- Error Lens toggle helper (§17.1): flip diagnostic virtual_text on/off. Called from scrivo
--- via nvim_command as `lua ScrivoToggleErrorLens()`.
-_G.ScrivoErrorLensOn = true
-function _G.ScrivoToggleErrorLens()
-  _G.ScrivoErrorLensOn = not _G.ScrivoErrorLensOn
-  vim.diagnostic.config({ virtual_text = _G.ScrivoErrorLensOn and { spacing = 2, prefix = "●" } or false })
+-- Diagnostics toggle helper (§17.1): flip diagnostic virtual_text on/off. Called from scrivo
+-- via nvim_command as `lua ScrivoToggleDiagnostics()`.
+_G.ScrivoDiagnosticsOn = true
+function _G.ScrivoToggleDiagnostics()
+  _G.ScrivoDiagnosticsOn = not _G.ScrivoDiagnosticsOn
+  vim.diagnostic.config({ virtual_text = _G.ScrivoDiagnosticsOn and { spacing = 2, prefix = "●" } or false })
 end
 
 -- gitsigns.nvim (§8.9, §16): loaded from the vendored pack when present. Wrapped

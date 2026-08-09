@@ -1,11 +1,11 @@
 //! Side Bar views (`docs/DESIGN.md` §6.3): the pluggable panels the Side Bar hosts
-//! (Explorer/Search/SCM/Outline/GitLens/Graph/Todo/Bookmarks/Insights).
+//! (Explorer/Search/SCM/Outline/Git Tools/Graph/Todo/Bookmarks/Insights).
 //!
 //! Each view implements [`View`] (which extends `Component`, §6.1) and coordinates with the
 //! rest of the app *only* by emitting `Msg` via `ctx.tx` — it never calls another module
 //! directly (§6.3, keeps the graph loosely coupled).
 //!
-//! Modules land here over Phase 1: C=explorer, F=search, E=scm, J=gitlens, K=graph,
+//! Modules land here over Phase 1: C=explorer, F=search, E=scm, J=git_tools, K=graph,
 //! L=bookmarks, M=todo/insights, plus outline. Until a module ships, the Side Bar falls back to
 //! a titled placeholder for that `SideBarView` (see `workbench/side_bar.rs`).
 
@@ -15,7 +15,7 @@ use crate::focus::SideBarView;
 pub mod bookmarks;
 pub mod detail;
 pub mod explorer;
-pub mod gitlens;
+pub mod git_tools;
 pub mod graph;
 pub mod insights;
 pub mod placeholder;

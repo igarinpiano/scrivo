@@ -21,12 +21,12 @@ pub struct ThemeConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtensionsConfig {
-    /// GitLens-equivalent panels (§16).
-    pub git_lens: bool,
+    /// Git Tools panel (§16).
+    pub git_tools: bool,
     /// Inline diagnostics via `vim.diagnostic` virtual_text (§17.1).
-    pub error_lens: bool,
+    pub diagnostics: bool,
     /// TODO/FIXME panel (§17.2).
-    pub todo_tree: bool,
+    pub todos: bool,
     /// Line bookmarks (§17.3).
     pub bookmarks: bool,
     /// dirlens-backed Project Insights panel (§17.4). Hidden regardless of this flag when
@@ -37,9 +37,9 @@ pub struct ExtensionsConfig {
 impl Default for ExtensionsConfig {
     fn default() -> Self {
         ExtensionsConfig {
-            git_lens: true,
-            error_lens: true,
-            todo_tree: true,
+            git_tools: true,
+            diagnostics: true,
+            todos: true,
             bookmarks: true,
             project_insights: true,
         }

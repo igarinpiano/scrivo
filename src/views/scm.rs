@@ -1,5 +1,5 @@
 //! Source Control view (`docs/DESIGN.md` §10 module E): the working-tree change list with
-//! stage/unstage, backed by `git/mod.rs`. Distinct from GitLens (§16) — this is just the SCM
+//! stage/unstage, backed by `git/mod.rs`. Distinct from Git Tools (§16) — this is just the SCM
 //! working set.
 //!
 //! Keys: `j`/`k`/arrows navigate, `s` stage, `u` unstage, `Enter` opens the file. Stage/unstage

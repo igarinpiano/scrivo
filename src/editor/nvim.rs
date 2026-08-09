@@ -84,7 +84,9 @@ pub enum NvimEvent {
     /// The nvim-rs I/O loop ended (nvim crashed, was killed, or the connection otherwise dropped)
     /// while the app was still running. Previously this went unnoticed: the loop's `JoinHandle`
     /// was stored but never awaited, so a dead editor produced no diagnostic anywhere.
-    Disconnected { reason: String },
+    Disconnected {
+        reason: String,
+    },
 }
 
 #[derive(Clone)]
@@ -247,7 +249,11 @@ impl NvimHandle {
             let _ = disconnect_tx.send(Msg::Nvim(NvimEvent::Disconnected { reason }));
         });
 
-        Ok(NvimHandle { grids, req_tx, child })
+        Ok(NvimHandle {
+            grids,
+            req_tx,
+            child,
+        })
     }
 
     /// The shared grid model, locked briefly at draw time by `editor/render.rs`.

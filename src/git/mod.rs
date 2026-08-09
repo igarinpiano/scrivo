@@ -2,7 +2,7 @@
 //! Control view and the status bar consume, plus stage/unstage. The synchronous git2 calls are
 //! wrapped by callers in `Cmd::Spawn` so they don't block the UI (§6.7).
 //!
-//! Modules J/K (GitLens/graph) add `blame.rs`/`log.rs`/`graph.rs` alongside this.
+//! Modules J/K (Git Tools/graph) add `blame.rs`/`log.rs`/`graph.rs` alongside this.
 
 pub mod graph;
 pub mod log;
@@ -140,7 +140,7 @@ pub fn stage(root: &Path, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A snapshot of refs for the GitLens panel (module J): branches, remotes, stashes (§16.1).
+/// A snapshot of refs for the Git Tools panel (module J): branches, remotes, stashes (§16.1).
 #[derive(Debug, Clone, Default)]
 pub struct RefsSnapshot {
     pub no_repo: bool,

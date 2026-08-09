@@ -39,7 +39,7 @@ use crate::workbench::panel::{Panel, PanelTab};
 use crate::workbench::side_bar::SideBar;
 use crate::workbench::status_bar::{StatusBar, StatusClick};
 
-/// A GITLENS-sidebar request to open a commit's detail in a main-area tab (module J). Carried on
+/// A Git Tools sidebar request to open a commit's detail in a main-area tab (module J). Carried on
 /// `Msg::Custom`.
 pub struct ShowCommitDetail(pub String);
 
@@ -150,15 +150,15 @@ impl App {
             bookmarks.clone(),
         )));
 
-        // Todo Tree + Project Insights (module M). Insights is gated on dirlens being installed.
+        // Todos + Project Insights (module M). Insights is gated on dirlens being installed.
         let dirlens_available = crate::tools::dirlens::is_available();
         side_bar.register(Box::new(crate::views::todo::TodoView::new()));
         side_bar.register(Box::new(crate::views::insights::InsightsView::new(
             dirlens_available,
         )));
-        // Commit Graph (module K) + GitLens panel (module J).
+        // Commit Graph (module K) + Git Tools panel (module J).
         side_bar.register(Box::new(crate::views::graph::GraphView::new()));
-        side_bar.register(Box::new(crate::views::gitlens::GitLensView::new()));
+        side_bar.register(Box::new(crate::views::git_tools::GitToolsView::new()));
 
         // Watch the workspace for FS changes → Msg::FsChanged (module C). Best-effort.
         let fs_watcher = spawn_watch(&workspace_root, tx.clone());
@@ -206,7 +206,7 @@ impl App {
         self.tick_count = self.tick_count.wrapping_add(1);
         // ~2 seconds at the 16ms tick.
         const POLL_TICKS: u64 = 125;
-        if self.tick_count.is_multiple_of(POLL_TICKS) {
+        if self.tick_count % POLL_TICKS == 0 {
             if let Some(nvim) = &self.nvim {
                 nvim.command("silent! checktime");
             }
@@ -342,7 +342,7 @@ impl App {
                     self.main_graph.set_rows(data.0.clone());
                     self.panel_graph.set_rows(data.0.clone());
                 } else if let Some(req) = any.downcast_ref::<ShowCommitDetail>() {
-                    // GITLENS sidebar picked a commit — open its diff in a main-area Detail tab.
+                    // Git Tools sidebar picked a commit — open its diff in a main-area Detail tab.
                     return self.open_commit_detail(&req.0);
                 } else if let Some(res) = any.downcast_ref::<CommitDetailsResult>() {
                     self.detail_view.set_lines(res.lines.clone());
@@ -530,7 +530,7 @@ impl App {
         match self.focus {
             Focus::SideBar(_) => self.forward_to_active_view(&Msg::Key(key)),
             Focus::Panel(_) => {
-                if self.panel.active() == PanelTab::GitLens {
+                if self.panel.active() == PanelTab::CommitGraph {
                     // The panel shows the Commit Graph — Enter opens the selected commit's
                     // detail as a tab, same as the main-area Commit Graph tab; other keys
                     // navigate it (module J).
@@ -662,7 +662,7 @@ impl App {
     fn when_ctx(&self) -> WhenCtx {
         match self.focus {
             Focus::Editor(_) => WhenCtx::Editor,
-            // Only the TERMINAL tab is actually a terminal; the panel's other tabs (GitLens's
+            // Only the TERMINAL tab is actually a terminal; the panel's other tabs (the Commit Graph
             // Commit Graph, and the OUTPUT/PROBLEMS placeholders) are list/chrome-like, not a
             // shell — a `WhenCtx::Terminal`-scoped binding (e.g. a raw passthrough key) must not
             // fire while one of those is showing.
@@ -681,13 +681,13 @@ impl App {
 
         let delta = if up { -lines } else { lines };
 
-        // Panel: scroll the terminal (TERMINAL tab) or the commit graph (GITLENS tab).
+        // Panel: scroll the terminal (TERMINAL tab) or the commit graph (COMMIT GRAPH tab).
         if let Some(panel_rect) = rects.panel
             && contains(panel_rect, x, y)
         {
             match self.panel.active() {
                 PanelTab::Terminal => self.terminals.scroll_active(delta),
-                PanelTab::GitLens => self.panel_graph.scroll(delta),
+                PanelTab::CommitGraph => self.panel_graph.scroll(delta),
                 _ => {}
             }
             self.needs_redraw = true;
@@ -705,10 +705,8 @@ impl App {
                         // (accounts for the buffer tab bar row), not just the border inset —
                         // otherwise the row nvim receives is off by one whenever tabs are shown.
                         let content = self.editor_grid_rect(rects.editor_area);
-                        let (grid_row, grid_col) = (
-                            y.saturating_sub(content.y),
-                            x.saturating_sub(content.x),
-                        );
+                        let (grid_row, grid_col) =
+                            (y.saturating_sub(content.y), x.saturating_sub(content.x));
                         let action = if up { "up" } else { "down" };
                         nvim.input_mouse("wheel", action, "", grid_row as i64, grid_col as i64);
                     }
@@ -793,8 +791,8 @@ impl App {
             self.needs_redraw = true;
             match self.panel.active() {
                 PanelTab::Terminal => self.ensure_terminal_started(),
-                // Load the graph when the GITLENS panel tab is (re)selected (module J).
-                PanelTab::GitLens if tab_clicked.is_some() => return self.graph_load_cmd(),
+                // Load the graph when the Commit Graph panel tab is (re)selected (module J).
+                PanelTab::CommitGraph if tab_clicked.is_some() => return self.graph_load_cmd(),
                 _ => {}
             }
             return Cmd::None;
@@ -849,14 +847,14 @@ impl App {
             SideBarView::Todo => self.todo_scan_cmd(),
             SideBarView::Insights => self.insights_cmd(),
             SideBarView::Graph => self.graph_load_cmd(),
-            SideBarView::GitLens => self.gitlens_load_cmd(),
+            SideBarView::GitTools => self.git_tools_load_cmd(),
             _ => Cmd::None,
         }
     }
 
-    /// Load GitLens data (refs + file history of the current file + PRs via gh) →
-    /// `Msg::Custom(GitLensData)` (module J).
-    fn gitlens_load_cmd(&self) -> Cmd {
+    /// Load Git Tools data (refs + file history of the current file + PRs via gh) →
+    /// `Msg::Custom(GitToolsData)` (module J).
+    fn git_tools_load_cmd(&self) -> Cmd {
         let root = self.workspace_root.clone();
         // File history follows the currently open file, made relative to the repo root.
         let file_rel = self.current_file.as_ref().map(|f| {
@@ -883,12 +881,14 @@ impl App {
                 .ok()?
             };
             let prs = crate::git::pr::list(&root).await;
-            Some(Msg::Custom(Box::new(crate::views::gitlens::GitLensData {
-                refs,
-                history,
-                history_file,
-                prs,
-            })))
+            Some(Msg::Custom(Box::new(
+                crate::views::git_tools::GitToolsData {
+                    refs,
+                    history,
+                    history_file,
+                    prs,
+                },
+            )))
         }))
     }
 
@@ -1088,26 +1088,26 @@ impl App {
             ids::VIEW_TODO => return self.activate_view(SideBarView::Todo),
             ids::VIEW_BOOKMARKS => return self.activate_view(SideBarView::Bookmarks),
             ids::VIEW_INSIGHTS => return self.activate_view(SideBarView::Insights),
-            ids::GITLENS_OPEN_COMMIT_GRAPH => return self.activate_view(SideBarView::Graph),
-            ids::GITLENS_FILE_HISTORY | ids::GITLENS_LINE_HISTORY => {
-                return self.activate_view(SideBarView::GitLens);
+            ids::GIT_OPEN_COMMIT_GRAPH => return self.activate_view(SideBarView::Graph),
+            ids::GIT_FILE_HISTORY | ids::GIT_LINE_HISTORY => {
+                return self.activate_view(SideBarView::GitTools);
             }
-            ids::GITLENS_TOGGLE_LINE_BLAME => {
+            ids::GIT_TOGGLE_LINE_BLAME => {
                 if let Some(nvim) = &self.nvim {
                     nvim.command("lua require('gitsigns').toggle_current_line_blame()");
                 }
             }
-            ids::GITLENS_STAGE_HUNK => {
+            ids::GIT_STAGE_HUNK => {
                 if let Some(nvim) = &self.nvim {
                     nvim.command("lua require('gitsigns').stage_hunk()");
                 }
             }
-            ids::GITLENS_RESET_HUNK => {
+            ids::GIT_RESET_HUNK => {
                 if let Some(nvim) = &self.nvim {
                     nvim.command("lua require('gitsigns').reset_hunk()");
                 }
             }
-            ids::GITLENS_PREVIEW_HUNK => {
+            ids::GIT_PREVIEW_HUNK => {
                 if let Some(nvim) = &self.nvim {
                     nvim.command("lua require('gitsigns').preview_hunk()");
                 }
@@ -1133,10 +1133,10 @@ impl App {
                 // doesn't provide yet — deferred (see docs/DECISIONS.md). No-op for now so the
                 // binding doesn't produce a half-rendered split.
             }
-            ids::TOGGLE_ERROR_LENS => {
+            ids::TOGGLE_DIAGNOSTICS => {
                 // Flip the diagnostic virtual_text in nvim (§17.1).
                 if let Some(nvim) = &self.nvim {
-                    nvim.command("lua ScrivoToggleErrorLens()");
+                    nvim.command("lua ScrivoToggleDiagnostics()");
                 }
             }
             ids::BOOKMARK_TOGGLE => self.toggle_bookmark(),
@@ -1221,8 +1221,8 @@ impl App {
                 match self.panel.active() {
                     // The active terminal draws inside the content frame (TERMINAL tab).
                     PanelTab::Terminal => self.terminals.render(inner, buf, theme, panel_focused),
-                    // The Commit Graph draws in the panel (GITLENS tab, module J).
-                    PanelTab::GitLens => {
+                    // The Commit Graph draws in the panel (COMMIT GRAPH tab, module J).
+                    PanelTab::CommitGraph => {
                         let rc = RenderCtx {
                             theme,
                             focused: panel_focused,

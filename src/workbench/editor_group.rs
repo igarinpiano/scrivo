@@ -1,5 +1,5 @@
 //! Editor group tab bar (`docs/DESIGN.md` §4.1, §8.6, §10 module H). Tabs are either an open
-//! Neovim buffer or a scrivo-rendered document (Commit Graph, commit/file details) — so GitLens
+//! Neovim buffer or a scrivo-rendered document (Commit Graph, commit/file details) — so Git Tools
 //! views open as real tabs in the main area rather than covering the editor. The buffer set is
 //! learned from BufEnter/BufModifiedSet/BufDelete autocmds; doc tabs are opened by `App`.
 

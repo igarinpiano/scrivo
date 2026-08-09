@@ -1,4 +1,4 @@
-//! Todo Tree view (`docs/DESIGN.md` §17.2, §10 module M): TODO/FIXME/… across the workspace,
+//! Todos view (`docs/DESIGN.md` §17.2, §10 module M): TODO/FIXME/… across the workspace,
 //! sourced from `dirlens -K --json -G` when available, else an `rg` fallback. Enter jumps to the
 //! hit. Results arrive as `Msg::Custom(TodoResults)` from the scan `App` triggers on activation.
 

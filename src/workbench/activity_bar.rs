@@ -2,7 +2,7 @@
 //! §16.8, §17.5).
 //!
 //! Which icons appear is derived from `Config`'s `[extensions]` table every render, so the
-//! toggle state is the single source of truth (§6.8): GitLens hides when `git_lens = false`,
+//! toggle state is the single source of truth (§6.8): Git Tools hides when `git_tools = false`,
 //! and the grouped EXTENSIONS icon hides when todo/bookmarks/project_insights are all off.
 
 use ratatui::buffer::Buffer;
@@ -49,7 +49,7 @@ impl ActivityBar {
     }
 
     /// The visible items given the current extension toggles (§6.8). Core views
-    /// (Explorer/Search/SCM/Outline) are always present; GitLens and the grouped EXTENSIONS
+    /// (Explorer/Search/SCM/Outline) are always present; Git Tools and the grouped EXTENSIONS
     /// entry are gated.
     pub fn items(config: &Config) -> Vec<ActivityItem> {
         // Two-letter labels drawn as uniform "buttons" — consistent 1-cell-wide glyphs with no
@@ -76,11 +76,11 @@ impl ActivityBar {
                 label: "Outline",
             },
         ];
-        if config.extensions.git_lens {
+        if config.extensions.git_tools {
             items.push(ActivityItem {
-                icon: "GL",
-                view: SideBarView::GitLens,
-                label: "GitLens",
+                icon: "GT",
+                view: SideBarView::GitTools,
+                label: "Git Tools",
             });
         }
         // §17.5: one EXTENSIONS icon fronts Todo/Bookmarks/Project Insights. It lands on
@@ -134,7 +134,7 @@ impl ActivityBar {
 /// The Side Bar view the grouped EXTENSIONS icon should open, or `None` when every grouped
 /// extension is disabled (so the icon disappears entirely).
 fn extensions_landing(config: &Config) -> Option<SideBarView> {
-    if config.extensions.todo_tree {
+    if config.extensions.todos {
         Some(SideBarView::Todo)
     } else if config.extensions.bookmarks {
         Some(SideBarView::Bookmarks)

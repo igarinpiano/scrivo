@@ -1,6 +1,6 @@
 //! `dirlens` CLI wrapper (`docs/DESIGN.md` §17.4, §10 module M): the window onto scrivo author's
 //! own analysis tool, run as a subprocess (same pattern as the `gh` wrapper, §16.4). Optional —
-//! when `dirlens` isn't installed, Todo Tree falls back to `rg` (§17.2) and Project Insights
+//! when `dirlens` isn't installed, the Todos panel falls back to `rg` (§17.2) and Project Insights
 //! hides itself (§17.4).
 
 use std::path::Path;

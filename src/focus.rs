@@ -17,7 +17,7 @@ pub enum SideBarView {
     Search,
     Scm,
     Outline,
-    GitLens,
+    GitTools,
     Graph,
     Todo,
     Bookmarks,

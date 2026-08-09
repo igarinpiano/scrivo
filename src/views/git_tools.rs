@@ -1,8 +1,8 @@
-//! GitLens panel (`docs/DESIGN.md` §16, §16.8, §10 module J): a sectioned view over
+//! Git Tools panel (`docs/DESIGN.md` §16, §16.8, §10 module J): a sectioned view over
 //! BRANCHES / REMOTES / STASHES / FILE HISTORY (of the current editor file) / PULL REQUESTS
 //! (when `gh` is available). Distinct from the SCM working-set view (module E).
 //!
-//! The in-editor GitLens features (gutter signs, inline blame, hunk ops) are handled by the
+//! The in-editor Git Tools features (gutter signs, inline blame, hunk ops) are handled by the
 //! vendored gitsigns.nvim (§8.9); this panel is the out-of-editor half.
 
 use ratatui::buffer::Buffer;
@@ -16,8 +16,8 @@ use crate::git::log::CommitInfo;
 use crate::git::pr::PrInfo;
 use crate::views::View;
 
-/// Payload delivered via `Msg::Custom` when the GitLens data loads.
-pub struct GitLensData {
+/// Payload delivered via `Msg::Custom` when the Git Tools data loads.
+pub struct GitToolsData {
     pub refs: RefsSnapshot,
     pub history: Vec<CommitInfo>,
     pub history_file: Option<String>,
@@ -32,8 +32,8 @@ enum Row {
     Empty(String),
 }
 
-pub struct GitLensView {
-    data: Option<GitLensData>,
+pub struct GitToolsView {
+    data: Option<GitToolsData>,
     rows: Vec<Row>,
     /// Selectable items as `(row index, commit sha)` for cursor navigation + Enter.
     selectable: Vec<(usize, Option<String>)>,
@@ -42,9 +42,9 @@ pub struct GitLensView {
     loaded: bool,
 }
 
-impl GitLensView {
+impl GitToolsView {
     pub fn new() -> Self {
-        GitLensView {
+        GitToolsView {
             data: None,
             rows: Vec::new(),
             selectable: Vec::new(),
@@ -166,12 +166,12 @@ impl GitLensView {
     }
 }
 
-impl Component for GitLensView {
+impl Component for GitToolsView {
     fn update(&mut self, msg: &Msg, ctx: &mut Ctx) -> Cmd {
         match msg {
             Msg::Custom(any) => {
-                if let Some(data) = any.downcast_ref::<GitLensData>() {
-                    self.data = Some(GitLensData {
+                if let Some(data) = any.downcast_ref::<GitToolsData>() {
+                    self.data = Some(GitToolsData {
                         refs: data.refs.clone(),
                         history: data.history.clone(),
                         history_file: data.history_file.clone(),
@@ -255,14 +255,14 @@ impl Component for GitLensView {
     }
 }
 
-impl View for GitLensView {
+impl View for GitToolsView {
     fn title(&self) -> &str {
-        "GITLENS"
+        "GIT TOOLS"
     }
     fn activity_icon(&self) -> &str {
         "⎇"
     }
     fn kind(&self) -> SideBarView {
-        SideBarView::GitLens
+        SideBarView::GitTools
     }
 }

@@ -52,19 +52,19 @@ pub mod ids {
     pub const SCM_STAGE: CommandId = "scm.stageSelected";
     pub const SCM_UNSTAGE: CommandId = "scm.unstageSelected";
 
-    // --- GitLens-equivalent (module J/K, §16.8) ---
-    pub const GITLENS_FILE_HISTORY: CommandId = "gitlens.showFileHistory";
-    pub const GITLENS_LINE_HISTORY: CommandId = "gitlens.showLineHistory";
-    pub const GITLENS_TOGGLE_LINE_BLAME: CommandId = "gitlens.toggleLineBlame";
-    pub const GITLENS_STAGE_HUNK: CommandId = "gitlens.stageHunk";
-    pub const GITLENS_RESET_HUNK: CommandId = "gitlens.resetHunk";
-    pub const GITLENS_PREVIEW_HUNK: CommandId = "gitlens.previewHunk";
-    pub const GITLENS_OPEN_COMMIT_GRAPH: CommandId = "gitlens.openCommitGraph";
-    pub const GITLENS_COMPARE_WITH: CommandId = "gitlens.compareWith";
-    pub const GITLENS_OPEN_WORKTREE: CommandId = "gitlens.openWorktree";
+    // --- Git Tools-equivalent (module J/K, §16.8) ---
+    pub const GIT_FILE_HISTORY: CommandId = "git.showFileHistory";
+    pub const GIT_LINE_HISTORY: CommandId = "git.showLineHistory";
+    pub const GIT_TOGGLE_LINE_BLAME: CommandId = "git.toggleLineBlame";
+    pub const GIT_STAGE_HUNK: CommandId = "git.stageHunk";
+    pub const GIT_RESET_HUNK: CommandId = "git.resetHunk";
+    pub const GIT_PREVIEW_HUNK: CommandId = "git.previewHunk";
+    pub const GIT_OPEN_COMMIT_GRAPH: CommandId = "git.openCommitGraph";
+    pub const GIT_COMPARE_WITH: CommandId = "git.compareWith";
+    pub const GIT_OPEN_WORKTREE: CommandId = "git.openWorktree";
 
     // --- extensions (module L/M, §17) ---
-    pub const TOGGLE_ERROR_LENS: CommandId = "extensions.toggleErrorLens";
+    pub const TOGGLE_DIAGNOSTICS: CommandId = "extensions.toggleDiagnostics";
     pub const VIEW_TODO: CommandId = "extensions.view.todo";
     pub const VIEW_BOOKMARKS: CommandId = "extensions.view.bookmarks";
     pub const BOOKMARK_TOGGLE: CommandId = "extensions.bookmarks.toggle";
@@ -154,7 +154,11 @@ pub fn register_builtin(reg: &mut CommandRegistry) {
         (TOGGLE_TERMINAL, "Terminal", "Toggle Integrated Terminal"),
         (TERMINAL_NEW, "Terminal", "Create New Terminal"),
         (TERMINAL_FOCUS_NEXT, "Terminal", "Focus Next Terminal"),
-        (TERMINAL_FOCUS_PREVIOUS, "Terminal", "Focus Previous Terminal"),
+        (
+            TERMINAL_FOCUS_PREVIOUS,
+            "Terminal",
+            "Focus Previous Terminal",
+        ),
         (VIEW_EXPLORER, "View", "Show Explorer"),
         (VIEW_SEARCH, "View", "Show Search"),
         (VIEW_SCM, "View", "Show Source Control"),
@@ -174,17 +178,17 @@ pub fn register_builtin(reg: &mut CommandRegistry) {
         (SCM_REFRESH, "Source Control", "Refresh"),
         (SCM_STAGE, "Source Control", "Stage Changes"),
         (SCM_UNSTAGE, "Source Control", "Unstage Changes"),
-        (GITLENS_FILE_HISTORY, "GitLens", "Show File History"),
-        (GITLENS_LINE_HISTORY, "GitLens", "Show Line History"),
-        (GITLENS_TOGGLE_LINE_BLAME, "GitLens", "Toggle Line Blame"),
-        (GITLENS_STAGE_HUNK, "GitLens", "Stage Hunk"),
-        (GITLENS_RESET_HUNK, "GitLens", "Reset Hunk"),
-        (GITLENS_PREVIEW_HUNK, "GitLens", "Preview Hunk"),
-        (GITLENS_OPEN_COMMIT_GRAPH, "GitLens", "Open Commit Graph"),
-        (GITLENS_COMPARE_WITH, "GitLens", "Compare References..."),
-        (GITLENS_OPEN_WORKTREE, "GitLens", "Open Worktree"),
-        (TOGGLE_ERROR_LENS, "Error Lens", "Toggle Error Lens"),
-        (VIEW_TODO, "View", "Show Todo Tree"),
+        (GIT_FILE_HISTORY, "Git Tools", "Show File History"),
+        (GIT_LINE_HISTORY, "Git Tools", "Show Line History"),
+        (GIT_TOGGLE_LINE_BLAME, "Git Tools", "Toggle Line Blame"),
+        (GIT_STAGE_HUNK, "Git Tools", "Stage Hunk"),
+        (GIT_RESET_HUNK, "Git Tools", "Reset Hunk"),
+        (GIT_PREVIEW_HUNK, "Git Tools", "Preview Hunk"),
+        (GIT_OPEN_COMMIT_GRAPH, "Git Tools", "Open Commit Graph"),
+        (GIT_COMPARE_WITH, "Git Tools", "Compare References..."),
+        (GIT_OPEN_WORKTREE, "Git Tools", "Open Worktree"),
+        (TOGGLE_DIAGNOSTICS, "Diagnostics", "Toggle Diagnostics"),
+        (VIEW_TODO, "View", "Show Todos"),
         (VIEW_BOOKMARKS, "View", "Show Bookmarks"),
         (BOOKMARK_TOGGLE, "Bookmarks", "Toggle Bookmark"),
         (VIEW_INSIGHTS, "View", "Show Project Insights"),

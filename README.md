@@ -22,9 +22,9 @@ terminal.
   bottom panel, and a status bar.
 - **Command palette** (`Ctrl+Shift+P`) and **quick open** (`Ctrl+P`).
 - **Integrated terminal** (``Ctrl+` ``) with scrollback.
-- **Git & GitLens views:** branches / remotes / stashes, file history, a
-  **commit graph** with branch/merge connectors, and per-commit diffs — opened
-  as scrollable tabs, not overlays.
+- **Git tools:** branches / remotes / stashes, file history, and a **commit
+  graph** with branch/merge connectors, plus per-commit diffs — opened as
+  scrollable tabs, not overlays.
 - **Theme** that follows your terminal's light/dark background.
 
 ## Requirements
