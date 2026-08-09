@@ -54,6 +54,45 @@ npm install -g scrivo
 The install step downloads the matching prebuilt binary for your platform from
 the corresponding GitHub release.
 
+<details>
+<summary>Other package managers</summary>
+
+scrivo is published to the npm registry, so any npm-compatible package manager
+works the same way — the matching prebuilt binary is downloaded from the
+corresponding GitHub release.
+
+**yarn:**
+
+```sh
+yarn global add scrivo
+```
+
+**pnpm:**
+
+```sh
+pnpm add -g scrivo
+```
+
+**bun:**
+
+```sh
+bun add -g scrivo
+```
+
+**deno** (npm compatibility):
+
+```sh
+deno install -g npm:scrivo
+```
+
+Don't want a global install? You can also run it directly without installing:
+
+```sh
+npx -y scrivo     # or: bunx scrivo
+```
+
+</details>
+
 ### Cargo (crates.io)
 
 ```sh
