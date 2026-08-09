@@ -1,8 +1,8 @@
-# CI: cargo fmt / clippy / test をランナー OS ごとに実行する。
+# CI: cargo fmt / clippy / test / release build をランナー OS ごとに実行する。
 # ランナーの追加・変更は下の matrix.os のリストを編集するだけ。
 #   - 追加例: Windows なら `- windows-latest` を足し、各ステップの OS 別対応を追記する
 #     （ただし scrivo は Neovim を FIFO で駆動する Unix 前提のため、通常は対象外）
-#   - メジャーアップグレード（例: Rust 1.85 → 1.88）時は rust-toolchain のバージョンを変える
+#   - MSRV（Cargo.toml の rust-version）チェックは下の msrv ジョブ
 #
 # トリガー: main への push と PR。.github/workflows/publish-all.yml（公開処理）とは別。
 name: ci
@@ -41,11 +41,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Neovim (Linux)
+      - name: Install build deps + Neovim (Linux)
+        # libgit2 / openssl のリンクに pkg-config / libssl-dev / cmake が必要
+        # （publish-all.yml の build と同じ依存）。ランナーの既定に入っている
+        # 場合があるが、arm 系ランナーでも確実に揃うよう明示する。
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y neovim
+          sudo apt-get install -y pkg-config libssl-dev cmake neovim
 
       - name: Install Neovim (macOS)
         if: runner.os == 'macOS'
@@ -68,3 +71,21 @@ jobs:
         # integration: nvim の attach roundtrip や terminal の PTY テストは
         # 実バイナリを spawn する。nvim が無い環境では該当テストは skip される。
         run: cargo test --locked
+
+      - name: Build (release)
+        # リリースビルドも必ず通ることの検証。cargo test がコンパイルするのは
+        # dev プロファイルだけで、release で通る保証はないため明示的にビルドする。
+        run: cargo build --release --locked
+
+  msrv:
+    # Cargo.toml の rust-version（現行 1.85.0）でビルドできることの検証。rust-version を
+    # 上げた時に必ず併せてこのジョブのバージョンも更新すること（コメントは Cargo.toml rst-version の隣にもある）。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build deps (libgit2 / openssl)
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev cmake
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check on MSRV
+        run: cargo check --locked
