@@ -10,12 +10,14 @@ const https = require('https');
 const pkg = require('./package.json');
 
 // Node platform-arch -> Rust target triple (must match the release asset names
-// produced by .github/workflows/release.yml).
+// produced by .github/workflows/publish-all.yml).
 const TARGETS = {
   'darwin-x64': 'x86_64-apple-darwin',
   'darwin-arm64': 'aarch64-apple-darwin',
   'linux-x64': 'x86_64-unknown-linux-gnu',
   'linux-arm64': 'aarch64-unknown-linux-gnu',
+  'win32-x64': 'x86_64-pc-windows-msvc',
+  'win32-arm64': 'aarch64-pc-windows-msvc',
 };
 
 const REPO = 'igarinpiano/scrivo';
@@ -36,12 +38,14 @@ if (!target) {
 }
 
 const version = pkg.version;
-const asset = 'scrivo-' + target;
+// Windows の成果物は .exe が付く（publish-all.yml の Collect と合わせる）。
+const exe = process.platform === 'win32' ? '.exe' : '';
+const asset = 'scrivo-' + target + exe;
 const url =
   'https://github.com/' + REPO + '/releases/download/v' + version + '/' + asset;
 
 const outDir = path.join(__dirname, 'bin');
-const out = path.join(outDir, 'scrivo-native');
+const out = path.join(outDir, 'scrivo-native' + exe);
 fs.mkdirSync(outDir, { recursive: true });
 
 function download(u, redirects, cb) {

@@ -8,7 +8,7 @@ scrivo [path]
 ```
 
 Installing runs a postinstall step that downloads the matching prebuilt binary
-for your platform (macOS / Linux, x64 / arm64) from the corresponding
+for your platform (macOS / Linux / Windows, x64 / arm64) from the corresponding
 [GitHub release](https://github.com/igarinpiano/scrivo/releases). If no prebuilt
 binary exists for your platform, install with `cargo install scrivo` or build
 from source instead.
