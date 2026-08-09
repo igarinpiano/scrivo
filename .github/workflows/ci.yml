@@ -1,0 +1,62 @@
+# CI: cargo fmt / clippy / test をランナー OS ごとに実行する。
+# ランナーの追加・変更は下の matrix.os のリストを編集するだけ。
+#   - 追加例: Windows なら `- windows-latest` を足し、各ステップの OS 別対応を追記する
+#     （ただし scrivo は Neovim を FIFO で駆動する Unix 前提のため、通常は対象外）
+#   - メジャーアップグレード（例: Rust 1.85 → 1.88）時は rust-toolchain のバージョンを変える
+#
+# トリガー: main への push と PR。.github/workflows/publish-all.yml（公開処理）とは別。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # 手動実行（Actions → ci → Run workflow）
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    # 後から変えられるように matrix で組む。追加/削除はこのリストを編集すること。
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Neovim (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y neovim
+
+      - name: Install Neovim (macOS)
+        if: runner.os == 'macOS'
+        run: brew install neovim
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        # publish ワークフローと同じ品質ゲート（警告はエラー扱い）
+        run: cargo clippy -- -D warnings
+
+      - name: Test
+        # integration: nvim の attach roundtrip や terminal の PTY テストは
+        # 実バイナリを spawn する。nvim が無い環境では該当テストは skip される。
+        run: cargo test --locked
