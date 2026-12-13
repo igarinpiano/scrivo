@@ -73,10 +73,27 @@ jobs:
       - name: Install Neovim (macOS)
         # ランナーイメージに含まれる AWS CLI 用の aws/tap が Homebrew の tap 信頼
         # 機能で未信頼扱いとなり、brew install の度に警告が出る。使わないので untap する。
-        if: runner.os == 'macOS'
+        # Intel Mac は下の別ステップで入れる。
+        if: runner.os == 'macOS' && runner.arch != 'X64'
         run: |
           brew untap aws/tap || true
           brew install neovim
+
+      - name: Install Neovim (macOS Intel)
+        # Homebrew 7 から Intel Mac は Tier 3 になりビルド済みの bottle が無いため、
+        # brew install neovim がソースからのビルドになって 1 時間以上終わらない。
+        # Intel では Neovim 公式のビルド済みバイナリを、バージョンとハッシュを固定して入れる。
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        env:
+          NVIM_VERSION: v0.13.0
+          NVIM_SHA256: 3762e9267659514fd361f3bed754be47ac28b416c4fa83098c88ff2a286eee79
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/nvim.tar.gz" \
+            "https://github.com/neovim/neovim/releases/download/${NVIM_VERSION}/nvim-macos-x86_64.tar.gz"
+          echo "${NVIM_SHA256}  $RUNNER_TEMP/nvim.tar.gz" | shasum -a 256 -c -
+          xattr -c "$RUNNER_TEMP/nvim.tar.gz" || true
+          tar xzf "$RUNNER_TEMP/nvim.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/nvim-macos-x86_64/bin" >> "$GITHUB_PATH"
 
       - name: Verify Neovim on PATH
         # テストが skip されるのか、実際に動くのかを区別するために確認する。
