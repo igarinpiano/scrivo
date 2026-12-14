@@ -17,6 +17,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
   test:
     # 後から変えられるように matrix で組む。追加/削除はこのリストを編集すること。
@@ -44,7 +47,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Neovim (Windows)
         # Windows は保証対象外だが、ネイティブでビルドは通るため
@@ -68,20 +73,37 @@ jobs:
       - name: Install Neovim (macOS)
         # ランナーイメージに含まれる AWS CLI 用の aws/tap が Homebrew の tap 信頼
         # 機能で未信頼扱いとなり、brew install の度に警告が出る。使わないので untap する。
-        if: runner.os == 'macOS'
+        # Intel Mac は下の別ステップで入れる。
+        if: runner.os == 'macOS' && runner.arch != 'X64'
         run: |
           brew untap aws/tap || true
           brew install neovim
+
+      - name: Install Neovim (macOS Intel)
+        # Homebrew 7 から Intel Mac は Tier 3 になりビルド済みの bottle が無いため、
+        # brew install neovim がソースからのビルドになって 1 時間以上終わらない。
+        # Intel では Neovim 公式のビルド済みバイナリを、バージョンとハッシュを固定して入れる。
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        env:
+          NVIM_VERSION: v0.13.0
+          NVIM_SHA256: 3762e9267659514fd361f3bed754be47ac28b416c4fa83098c88ff2a286eee79
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/nvim.tar.gz" \
+            "https://github.com/neovim/neovim/releases/download/${NVIM_VERSION}/nvim-macos-x86_64.tar.gz"
+          echo "${NVIM_SHA256}  $RUNNER_TEMP/nvim.tar.gz" | shasum -a 256 -c -
+          xattr -c "$RUNNER_TEMP/nvim.tar.gz" || true
+          tar xzf "$RUNNER_TEMP/nvim.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/nvim-macos-x86_64/bin" >> "$GITHUB_PATH"
 
       - name: Verify Neovim on PATH
         # テストが skip されるのか、実際に動くのかを区別するために確認する。
         run: nvim --version
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy, rustfmt
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Format check
         run: cargo fmt --check
@@ -105,10 +127,12 @@ jobs:
     # 上げた時に必ず併せてこのジョブのバージョンも更新すること（コメントは Cargo.toml rst-version の隣にもある）。
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install build deps (libgit2 / openssl)
         run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev cmake
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check on MSRV
         run: cargo check --locked
